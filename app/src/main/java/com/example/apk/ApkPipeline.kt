@@ -139,6 +139,7 @@ object ApkPipeline {
         val baseName = session.metadata.fileName
             .removeSuffix(".apk")
             .removeSuffix(".APK")
+            .removeSuffix("_RU")
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val outputFileName = "${baseName}_RU.apk"
         val signedOutputFile = File(exportsDir, outputFileName)

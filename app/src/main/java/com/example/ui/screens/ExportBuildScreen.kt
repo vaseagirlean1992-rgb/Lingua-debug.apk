@@ -177,6 +177,7 @@ fun ExportBuildScreen(
             if (built != null) {
                 BuiltApkResultCard(
                     built = built,
+                    packageName = state.metadata.packageName,
                     onSaveClick = { onSaveApkClick(built.outputFileName) },
                     onShareClick = { onShareApkClick(built.outputFilePath) }
                 )
@@ -188,6 +189,7 @@ fun ExportBuildScreen(
 @Composable
 private fun BuiltApkResultCard(
     built: BuiltApkInfo,
+    packageName: String,
     onSaveClick: () -> Unit,
     onShareClick: () -> Unit
 ) {
@@ -244,6 +246,28 @@ private fun BuiltApkResultCard(
                     Text(
                         text = built.sha256Hex,
                         style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+
+            Surface(
+                color = WarningAmber.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = WarningAmber
+                    )
+                    Text(
+                        text = "Important la instalare: dacă aplicația originală ($packageName) este deja instalată pe telefon, dezinstaleaz-o mai întâi. Android blochează instalarea peste ea deoarece APK-ul tradus are o semnătură diferită.",
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
