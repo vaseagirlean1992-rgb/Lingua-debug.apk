@@ -72,5 +72,6 @@ data class InstalledAppInfo(
     val fileSizeBytes: Long,
     val isSplitApk: Boolean,
     val splitCount: Int,
-    val isSystemApp: Boolean
+    val isSystemApp: Boolean,
+    val splitApkPaths: List<String> = emptyList()
 )

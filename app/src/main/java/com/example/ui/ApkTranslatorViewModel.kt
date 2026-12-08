@@ -111,7 +111,7 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
 
     private val translator = GeminiApkTranslator()
     private var currentSession: LoadedApkSession? = null
-    private var pendingExtractedSourcePath: String? = null
+    private var pendingExtractedApp: InstalledAppInfo? = null
 
     private val _uiState = MutableStateFlow(
         ApkStudioUiState(history = ApkPipeline.loadHistory(application))
@@ -323,7 +323,7 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
                 val session = ApkPipeline.extractAndInspectInstalledApp(getApplication(), app)
                 currentSession = session
                 val splitNote = if (app.isSplitApk) {
-                    " (Split AAB — extras base.apk)"
+                    " (unificat ${app.splitCount + 1} splituri într-un APK complet)"
                 } else ""
                 _uiState.update {
                     it.copy(
@@ -347,19 +347,18 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun setPendingExtractedSaveSource(sourcePath: String) {
-        pendingExtractedSourcePath = sourcePath
+    fun setPendingExtractedApp(app: InstalledAppInfo) {
+        pendingExtractedApp = app
     }
 
     fun saveExtractedApkToUri(targetUri: Uri) {
-        val path = pendingExtractedSourcePath ?: return
-        pendingExtractedSourcePath = null
+        val app = pendingExtractedApp ?: return
+        pendingExtractedApp = null
         viewModelScope.launch {
             try {
-                val source = File(path)
-                require(source.exists() && source.canRead()) { "Fișierul APK sursă nu este accesibil." }
-                ApkPipeline.copyFileToUri(getApplication(), source, targetUri)
-                _uiState.update { it.copy(statusMessage = "APK-ul original a fost extras și salvat cu succes.") }
+                ApkPipeline.saveInstalledAppAsApkToUri(getApplication(), app, targetUri)
+                val extra = if (app.isSplitApk) " (unificat din ${app.splitCount + 1} splituri)" else ""
+                _uiState.update { it.copy(statusMessage = "APK-ul original a fost extras$extra și salvat cu succes.") }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

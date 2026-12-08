@@ -322,7 +322,7 @@ fun ApkLinguaApp(
                 onToggleSystemApps = { viewModel.toggleIncludeSystemApps(it) },
                 onSelectAppForTranslation = { app -> viewModel.importInstalledApp(app) },
                 onSaveOriginalApk = { app ->
-                    viewModel.setPendingExtractedSaveSource(app.sourceApkPath)
+                    viewModel.setPendingExtractedApp(app)
                     val safePkg = app.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
                     val safeVer = app.versionName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
                     saveExtractedApkLauncher.launch("${safePkg}_v${safeVer}.apk")

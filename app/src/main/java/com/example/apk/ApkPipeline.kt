@@ -118,8 +118,11 @@ object ApkPipeline {
                     @Suppress("DEPRECATION")
                     pkgInfo?.versionCode?.toLong() ?: 1L
                 }
-                val splits = appInfo.splitPublicSourceDirs ?: appInfo.splitSourceDirs
-                val splitCount = splits?.size ?: 0
+                val splits = (appInfo.splitPublicSourceDirs ?: appInfo.splitSourceDirs)
+                    ?.filter { path -> File(path).let { it.exists() && it.canRead() && it.length() > 0L } }
+                    .orEmpty()
+                val splitCount = splits.size
+                val totalAppBytes = apkFile.length() + splits.sumOf { File(it).length() }
                 val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
                     (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
 
@@ -130,10 +133,11 @@ object ApkPipeline {
                         versionName = versionName,
                         versionCode = versionCode,
                         sourceApkPath = sourcePath,
-                        fileSizeBytes = apkFile.length(),
+                        fileSizeBytes = totalAppBytes,
                         isSplitApk = splitCount > 0,
                         splitCount = splitCount,
-                        isSystemApp = isSystem
+                        isSystemApp = isSystem,
+                        splitApkPaths = splits
                     )
                 )
             }
@@ -158,13 +162,51 @@ object ApkPipeline {
         val displayName = "${safePkg}_v${safeVer}.apk"
         val destFile = File(workspace, "extracted_${System.currentTimeMillis()}_$displayName")
 
-        FileInputStream(sourceFile).use { input ->
-            FileOutputStream(destFile).use { output ->
-                input.copyTo(output, bufferSize = 64 * 1024)
+        if (app.splitApkPaths.isNotEmpty()) {
+            SplitApkMerger.mergeSplitsToUniversalApk(
+                baseApk = sourceFile,
+                splitApks = app.splitApkPaths.map(::File),
+                outputApk = destFile
+            )
+        } else {
+            FileInputStream(sourceFile).use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
             }
         }
 
         inspectApkFile(destFile, displayName, isSample = false)
+    }
+
+    suspend fun saveInstalledAppAsApkToUri(
+        context: Context,
+        app: InstalledAppInfo,
+        targetUri: Uri
+    ) = withContext(Dispatchers.IO) {
+        val sourceFile = File(app.sourceApkPath)
+        require(sourceFile.exists() && sourceFile.canRead()) {
+            "Fișierul APK sursă nu este accesibil."
+        }
+        if (app.splitApkPaths.isEmpty()) {
+            copyFileToUri(context, sourceFile, targetUri)
+            return@withContext
+        }
+        val workspace = File(context.cacheDir, WORKSPACE_DIR).apply { mkdirs() }
+        val unsignedMerged = File(workspace, "merged_unsigned_${System.currentTimeMillis()}.apk")
+        val signedMerged = File(workspace, "merged_signed_${System.currentTimeMillis()}.apk")
+        try {
+            SplitApkMerger.mergeSplitsToUniversalApk(
+                baseApk = sourceFile,
+                splitApks = app.splitApkPaths.map(::File),
+                outputApk = unsignedMerged
+            )
+            signApkFile(context, unsignedMerged, signedMerged, 24)
+            copyFileToUri(context, signedMerged, targetUri)
+        } finally {
+            unsignedMerged.delete()
+            signedMerged.delete()
+        }
     }
 
     fun inspectApkFile(

@@ -516,8 +516,16 @@ object ArscBinaryCodec {
         pool: ParsedStringPool,
         replacements: Map<Int, String>
     ): ByteArray {
+        val finalStrings = List(pool.stringCount) { i -> replacements[i] ?: pool.strings[i] }
+        return encodeStringPoolWithList(pool, finalStrings)
+    }
+
+    internal fun encodeStringPoolWithList(
+        pool: ParsedStringPool,
+        finalStrings: List<String>
+    ): ByteArray {
         val headerSize = 28
-        val stringCount = pool.stringCount
+        val stringCount = finalStrings.size
         val styleCount = pool.styleCount
         // Clear SORTED_FLAG if strings are modified, keep UTF8_FLAG
         val newFlags = pool.flags and FLAG_SORTED.inv()
@@ -526,10 +534,8 @@ object ArscBinaryCodec {
         val stringOffsets = IntArray(stringCount)
         val stringDataOut = ByteArrayOutputStream()
 
-        val finalStrings = ArrayList<String>(stringCount)
         for (i in 0 until stringCount) {
-            val s = replacements[i] ?: pool.strings[i]
-            finalStrings.add(s)
+            val s = finalStrings[i]
             stringOffsets[i] = stringDataOut.size()
             if (isUtf8) {
                 writeUtf8String(stringDataOut, s)

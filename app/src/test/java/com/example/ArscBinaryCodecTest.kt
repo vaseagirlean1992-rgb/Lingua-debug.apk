@@ -246,4 +246,65 @@ class ArscBinaryCodecTest {
         out.write((value ushr 16) and 0xFF)
         out.write((value ushr 24) and 0xFF)
     }
+
+    @Test
+    fun splitApkMerger_mergesBaseAndSplitResourcesAndLibs() {
+        val baseApk = tempFolder.newFile("base.apk")
+        val splitLibApk = tempFolder.newFile("split_config.arm64_v8a.apk")
+        val splitResApk = tempFolder.newFile("split_config.xxhdpi.apk")
+        val mergedApk = tempFolder.newFile("merged_universal.apk")
+
+        // Generate base APK with SampleApkGenerator
+        SampleApkGenerator.generateSampleApk(baseApk)
+
+        // Create ABI split with a STORED native library
+        java.util.zip.ZipOutputStream(java.io.FileOutputStream(splitLibApk)).use { zos ->
+            val soBytes = ByteArray(1024) { 0x7F }
+            val soEntry = java.util.zip.ZipEntry("lib/arm64-v8a/libnative.so").apply {
+                method = java.util.zip.ZipEntry.STORED
+                size = soBytes.size.toLong()
+                compressedSize = soBytes.size.toLong()
+                crc = java.util.zip.CRC32().apply { update(soBytes) }.value
+            }
+            zos.putNextEntry(soEntry)
+            zos.write(soBytes)
+            zos.closeEntry()
+        }
+
+        // Create resource split with density-specific asset & arsc table
+        val splitArsc = buildMinimalArsc(
+            isUtf8 = true,
+            strings = listOf("res/drawable-xxhdpi-v4/hero.png"),
+            styles = emptyList()
+        )
+        java.util.zip.ZipOutputStream(java.io.FileOutputStream(splitResApk)).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("res/drawable-xxhdpi-v4/hero.png"))
+            zos.write(byteArrayOf(1, 2, 3, 4))
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("resources.arsc").apply {
+                method = java.util.zip.ZipEntry.STORED
+                size = splitArsc.size.toLong()
+                compressedSize = splitArsc.size.toLong()
+                crc = java.util.zip.CRC32().apply { update(splitArsc) }.value
+            })
+            zos.write(splitArsc)
+            zos.closeEntry()
+        }
+
+        com.example.apk.SplitApkMerger.mergeSplitsToUniversalApk(
+            baseApk = baseApk,
+            splitApks = listOf(splitLibApk, splitResApk),
+            outputApk = mergedApk
+        )
+
+        assertTrue(mergedApk.exists() && mergedApk.length() > baseApk.length())
+        ZipFile(mergedApk).use { zip ->
+            assertTrue(zip.getEntry("lib/arm64-v8a/libnative.so") != null)
+            assertTrue(zip.getEntry("res/drawable-xxhdpi-v4/hero.png") != null)
+            assertTrue(zip.getEntry("resources.arsc") != null)
+            val arsc = zip.getInputStream(zip.getEntry("resources.arsc")).readBytes()
+            val parsed = ArscBinaryCodec.parse(arsc)
+            assertTrue(parsed.globalPool.stringCount > 0)
+        }
+    }
 }
