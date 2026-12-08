@@ -16,9 +16,11 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 class GeminiApkTranslator {
@@ -28,7 +30,7 @@ class GeminiApkTranslator {
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
 
-        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|500|502|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
         private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
             "unavailable",
@@ -39,7 +41,10 @@ class GeminiApkTranslator {
             "quota",
             "rate limit",
             "too many requests",
-            "deadline exceeded"
+            "deadline exceeded",
+            "try again",
+            "something unexpected",
+            "internal error"
         )
     }
 
@@ -102,6 +107,28 @@ class GeminiApkTranslator {
     ): Map<Int, String> {
         if (batch.isEmpty()) return emptyMap()
 
+        return try {
+            executeBatchCall(batch, appContextLabel)
+        } catch (e: JSONException) {
+            if (batch.size > 1) {
+                Log.w(TAG, "Batch of ${batch.size} returned incomplete JSON; splitting in half", e)
+                val mid = batch.size / 2
+                val left = translateBatch(batch.subList(0, mid), appContextLabel)
+                val right = translateBatch(batch.subList(mid, batch.size), appContextLabel)
+                LinkedHashMap<Int, String>(left.size + right.size).apply {
+                    putAll(left)
+                    putAll(right)
+                }
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun executeBatchCall(
+        batch: List<ApkStringEntry>,
+        appContextLabel: String
+    ): Map<Int, String> {
         val inputArray = JSONArray()
         for (item in batch) {
             inputArray.put(
@@ -120,7 +147,7 @@ class GeminiApkTranslator {
             $inputArray
         """.trimIndent()
 
-        val jsonString = runWithFallback { model ->
+        val jsonString = runWithFallbackAndRetry { model ->
             val buffer = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
                 val delta = chunk.text
@@ -153,33 +180,50 @@ class GeminiApkTranslator {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
         }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        val message = e.message.orEmpty().lowercase()
+        if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+            return false
         }
-        return false
+        if (e is ServerException) {
+            return true
+        }
+        return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+            TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
     }
 
-    private suspend fun <T> runWithFallback(
+    private suspend fun <T> runWithFallbackAndRetry(
         block: suspend (GenerativeModel) -> T
     ): T {
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                throw e
+        val attempts = listOf(
+            Triple(primaryModel, PRIMARY_TIMEOUT_MS, 0L),
+            Triple(fallbackModel, FALLBACK_TIMEOUT_MS, 1_200L),
+            Triple(fallbackModel, FALLBACK_TIMEOUT_MS, 3_500L),
+            Triple(primaryModel, PRIMARY_TIMEOUT_MS, 6_000L)
+        )
+
+        var lastException: Exception? = null
+        for ((index, attempt) in attempts.withIndex()) {
+            val (model, timeoutMs, backoffMs) = attempt
+            if (backoffMs > 0L) {
+                currentCoroutineContext().ensureActive()
+                delay(backoffMs)
             }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            try {
+                return withTimeout(timeoutMs) { block(model) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                lastException = e
+                Log.w(TAG, "Attempt ${index + 1} timed out after ${timeoutMs}ms", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientAiFailure(e)) {
+                    throw e
+                }
+                lastException = e
+                Log.w(TAG, "Attempt ${index + 1} hit transient overload/error: ${e.message}", e)
+            }
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        throw lastException ?: IllegalStateException("Serviciul AI este temporar supraîncărcat.")
     }
 }

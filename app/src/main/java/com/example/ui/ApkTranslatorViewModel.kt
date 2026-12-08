@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.ApkTranslationCoordinator
 import com.example.ai.GeminiApkTranslator
 import com.example.apk.ApkMetadata
 import com.example.apk.ApkPipeline
@@ -14,7 +15,6 @@ import com.example.apk.LoadedApkSession
 import com.example.apk.TranslationProjectHistoryItem
 import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +46,9 @@ data class ApkStudioUiState(
     val isTranslating: Boolean = false,
     val translatedBatchProgress: Int = 0,
     val totalBatchTarget: Int = 0,
+    val elapsedMillis: Long = 0L,
+    val estimatedRemainingMillis: Long? = null,
+    val lastCompletedDurationMillis: Long? = null,
     val isBuildingApk: Boolean = false,
     val builtApkInfo: BuiltApkInfo? = null,
     val searchQuery: String = "",
@@ -61,6 +64,15 @@ data class ApkStudioUiState(
 
     val selectedCount: Int
         get() = strings.count { it.isSelectedForTranslation }
+
+    val pendingSelectedCount: Int
+        get() = strings.count { it.isSelectedForTranslation && !it.isTranslated }
+
+    val estimatedTotalRemainingTextSeconds: Long
+        get() {
+            val batches = ((pendingSelectedCount + 24) / 25).coerceAtLeast(1)
+            return if (pendingSelectedCount == 0) 0L else batches * 3L
+        }
 
     val warningCount: Int
         get() = strings.count { it.isSelectedForTranslation && it.hasPlaceholderWarning }
@@ -89,17 +101,53 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
 
     companion object {
         private const val TAG = "ApkTranslatorVM"
-        private const val BATCH_SIZE = 20
     }
 
     private val translator = GeminiApkTranslator()
     private var currentSession: LoadedApkSession? = null
-    private var translationJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         ApkStudioUiState(history = ApkPipeline.loadHistory(application))
     )
     val uiState: StateFlow<ApkStudioUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            ApkTranslationCoordinator.snapshot.collect { snap ->
+                _uiState.update { current ->
+                    val updatedStrings = if (snap.translatedResults.isNotEmpty()) {
+                        current.strings.map { entry ->
+                            val ru = snap.translatedResults[entry.poolIndex]
+                            if (ru != null && entry.translatedText != ru) {
+                                entry.copy(translatedText = ru)
+                            } else {
+                                entry
+                            }
+                        }
+                    } else {
+                        current.strings
+                    }
+
+                    current.copy(
+                        strings = updatedStrings,
+                        isTranslating = snap.isRunning,
+                        translatedBatchProgress = snap.completedInRun,
+                        totalBatchTarget = snap.totalInRun,
+                        elapsedMillis = snap.elapsedMillis,
+                        estimatedRemainingMillis = snap.estimatedRemainingMillis,
+                        lastCompletedDurationMillis = snap.lastCompletedDurationMillis
+                            ?: current.lastCompletedDurationMillis,
+                        errorMessage = snap.errorMessage ?: current.errorMessage,
+                        statusMessage = snap.statusMessage ?: current.statusMessage,
+                        builtApkInfo = if (snap.isRunning) null else current.builtApkInfo
+                    )
+                }
+                if (snap.errorMessage != null || snap.statusMessage != null) {
+                    ApkTranslationCoordinator.clearMessages()
+                }
+            }
+        }
+    }
 
     fun setActiveTab(tab: StudioTab) {
         _uiState.update { it.copy(activeTab = tab) }
@@ -126,14 +174,18 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun importApkUri(uri: Uri) {
-        translationJob?.cancel()
+        if (_uiState.value.isTranslating) {
+            ApkTranslationCoordinator.stopService(getApplication())
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoadingApk = true,
                     errorMessage = null,
                     statusMessage = null,
-                    builtApkInfo = null
+                    builtApkInfo = null,
+                    lastCompletedDurationMillis = null,
+                    elapsedMillis = 0L
                 )
             }
             try {
@@ -162,14 +214,18 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun loadSampleApk() {
-        translationJob?.cancel()
+        if (_uiState.value.isTranslating) {
+            ApkTranslationCoordinator.stopService(getApplication())
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoadingApk = true,
                     errorMessage = null,
                     statusMessage = null,
-                    builtApkInfo = null
+                    builtApkInfo = null,
+                    lastCompletedDurationMillis = null,
+                    elapsedMillis = 0L
                 )
             }
             try {
@@ -221,74 +277,15 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
         }
 
         val appContextLabel = state.metadata?.appLabel ?: "Android App"
-        translationJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isTranslating = true,
-                    translatedBatchProgress = 0,
-                    totalBatchTarget = pending.size,
-                    errorMessage = null,
-                    builtApkInfo = null
-                )
-            }
-            var completed = 0
-            try {
-                val batches = pending.chunked(BATCH_SIZE)
-                for (batch in batches) {
-                    val translatedMap = translator.translateBatch(batch, appContextLabel)
-                    completed += batch.size
-                    _uiState.update { current ->
-                        val updatedList = current.strings.map { entry ->
-                            val ru = translatedMap[entry.poolIndex]
-                            if (ru != null) {
-                                entry.copy(translatedText = ru)
-                            } else {
-                                entry
-                            }
-                        }
-                        current.copy(
-                            strings = updatedList,
-                            translatedBatchProgress = completed
-                        )
-                    }
-                }
-                _uiState.update {
-                    it.copy(
-                        isTranslating = false,
-                        statusMessage = "Traducere finalizată pentru $completed șiruri în limba rusă."
-                    )
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Batch translation timed out", e)
-                _uiState.update {
-                    it.copy(
-                        isTranslating = false,
-                        errorMessage = "Traducerea a expirat (timeout). Poți relua traducerea pentru șirurile rămase."
-                    )
-                }
-            } catch (e: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        isTranslating = false,
-                        statusMessage = "Traducerea a fost oprită."
-                    )
-                }
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Batch translation failed", e)
-                _uiState.update {
-                    it.copy(
-                        isTranslating = false,
-                        errorMessage = e.localizedMessage ?: "Traducerea AI a eșuat."
-                    )
-                }
-            }
-        }
+        ApkTranslationCoordinator.startServiceFor(
+            context = getApplication(),
+            entries = pending,
+            appLabel = appContextLabel
+        )
     }
 
     fun cancelTranslation() {
-        translationJob?.cancel()
-        _uiState.update { it.copy(isTranslating = false) }
+        ApkTranslationCoordinator.stopService(getApplication())
     }
 
     fun translateSingleEntry(poolIndex: Int) {

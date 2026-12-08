@@ -1,9 +1,13 @@
 package com.example.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -113,6 +117,25 @@ fun ApkLinguaApp(
     ) { uri ->
         if (uri != null) {
             viewModel.saveBuiltApkToUri(uri)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.startBatchTranslation()
+    }
+
+    val startTranslationWithNotificationPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.startBatchTranslation()
         }
     }
 
@@ -239,7 +262,7 @@ fun ApkLinguaApp(
                                 )
                             },
                             onLoadSampleClick = { viewModel.loadSampleApk() },
-                            onTranslateAllClick = { viewModel.startBatchTranslation() },
+                            onTranslateAllClick = startTranslationWithNotificationPermission,
                             onCancelTranslationClick = { viewModel.cancelTranslation() },
                             onOpenStringsClick = { viewModel.setActiveTab(StudioTab.STRINGS) },
                             onOpenExportClick = { viewModel.setActiveTab(StudioTab.EXPORT) }

@@ -413,12 +413,78 @@ private fun TranslationCockpitCard(
                     .clip(RoundedCornerShape(50))
             )
 
-            if (state.isTranslating) {
-                Text(
-                    text = "Traducere în curs cu Gemini AI (${state.translatedBatchProgress} / ${state.totalBatchTarget} procesate)...",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            // Live Timer & ETA Card
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("translation_timer_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Timp scurs",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val displayElapsed = when {
+                                state.isTranslating -> com.example.ai.ApkTranslationService.formatDuration(state.elapsedMillis)
+                                state.lastCompletedDurationMillis != null -> com.example.ai.ApkTranslationService.formatDuration(state.lastCompletedDurationMillis)
+                                else -> "00:00"
+                            }
+                            Text(
+                                text = displayElapsed,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = if (state.isTranslating) "Timp estimat rămas" else "Durată estimată",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val etaString = when {
+                                state.isTranslating && state.estimatedRemainingMillis != null ->
+                                    "~${com.example.ai.ApkTranslationService.formatDuration(state.estimatedRemainingMillis)}"
+                                state.pendingSelectedCount > 0 ->
+                                    "~${com.example.ai.ApkTranslationService.formatDuration(state.estimatedTotalRemainingTextSeconds * 1000L)}"
+                                else -> "Finalizat"
+                            }
+                            Text(
+                                text = etaString,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = if (state.isTranslating) {
+                            "Serviciu activ (${state.translatedBatchProgress}/${state.totalBatchTarget}) • Continuă și cu ecranul blocat"
+                        } else {
+                            "Rulează în fundal (serviciu dedicat) — poți bloca ecranul în timpul traducerii."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.isTranslating) {
+                            VerifiedEmerald
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
             }
 
             if (state.isTranslating) {
