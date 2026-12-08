@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +62,7 @@ import com.example.apk.ApkMetadata
 import com.example.ui.ApkStudioUiState
 import com.example.ui.theme.HeroDarkBg
 import com.example.ui.theme.VerifiedEmerald
+import com.example.ui.theme.WarningAmber
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -368,6 +370,30 @@ private fun ApkInspectorCard(metadata: ApkMetadata) {
                 InfoBadge(label = "${metadata.translatableCount} șiruri EN")
                 if (metadata.existingLocales.isNotEmpty()) {
                     InfoBadge(label = "Locale: ${metadata.existingLocales.take(4).joinToString(", ")}")
+                }
+            }
+
+            if (metadata.isSplitBaseApk) {
+                Surface(
+                    color = WarningAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = WarningAmber
+                        )
+                        Text(
+                            text = "Atenție: acesta este doar base.apk dintr-un pachet Split AAB (Google Play) și nu se poate instala singur pe Android. Folosește un fișier .apk complet (universal).",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         }

@@ -203,7 +203,8 @@ object ApkPipeline {
                 totalPoolStrings = parsedArsc.globalPool.stringCount,
                 translatableCount = entries.size,
                 existingLocales = parsedArsc.locales,
-                isSampleApk = isSample
+                isSampleApk = isSample,
+                isSplitBaseApk = manifestSummary.isSplitRequired
             )
 
             return LoadedApkSession(
@@ -338,9 +339,11 @@ object ApkPipeline {
     }
 
     private fun isOldSignatureEntry(name: String): Boolean {
+        if (name == "stamp-cert-sha256") return true
         if (!name.startsWith("META-INF/")) return false
         val upper = name.uppercase()
         return upper == "META-INF/MANIFEST.MF" ||
+            upper == "META-INF/STAMP-CERT-SHA256" ||
             upper.endsWith(".SF") ||
             upper.endsWith(".RSA") ||
             upper.endsWith(".DSA") ||

@@ -302,9 +302,11 @@ private fun InstalledAppRowCard(
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
-                            text = if (app.isSplitApk) "Split (${app.splitCount + 1})" else "APK complet",
+                            text = if (app.isSplitApk) "Split AAB (${app.splitCount + 1} pachete • nu se instalează singur)" else "APK complet",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (app.isSplitApk) WarningAmber else VerifiedEmerald,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }

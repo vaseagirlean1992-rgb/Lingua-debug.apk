@@ -25,7 +25,8 @@ object BinaryXmlParser {
         val versionCode: String,
         val minSdk: String,
         val targetSdk: String,
-        val nonUiReferencedResIds: Set<Int> = emptySet()
+        val nonUiReferencedResIds: Set<Int> = emptySet(),
+        val isSplitRequired: Boolean = false
     )
 
     fun parseManifest(
@@ -51,6 +52,7 @@ object BinaryXmlParser {
         var minSdk = "-"
         var targetSdk = "-"
         val nonUiRefs = HashSet<Int>()
+        var isSplitRequired = false
 
         var offset = rootHeaderSize
         while (offset + 8 <= rootSize) {
@@ -101,6 +103,8 @@ object BinaryXmlParser {
                             "package" -> if (!stringVal.isNullOrBlank()) packageName = stringVal
                             "versionName" -> if (!stringVal.isNullOrBlank()) versionName = stringVal
                             "versionCode" -> if (!stringVal.isNullOrBlank()) versionCode = stringVal
+                            "isSplitRequired" -> if (valueData != 0) isSplitRequired = true
+                            "requiredSplitTypes" -> if (!stringVal.isNullOrBlank()) isSplitRequired = true
                         }
                         "uses-sdk" -> when (attrName) {
                             "minSdkVersion" -> if (!stringVal.isNullOrBlank()) minSdk = stringVal
@@ -132,7 +136,8 @@ object BinaryXmlParser {
             versionCode = versionCode,
             minSdk = minSdk,
             targetSdk = targetSdk,
-            nonUiReferencedResIds = nonUiRefs
+            nonUiReferencedResIds = nonUiRefs,
+            isSplitRequired = isSplitRequired
         )
     }
 }
