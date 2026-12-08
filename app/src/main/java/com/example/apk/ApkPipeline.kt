@@ -278,17 +278,18 @@ object ApkPipeline {
     suspend fun buildAndSignTranslatedApk(
         context: Context,
         session: LoadedApkSession,
-        entries: List<ApkStringEntry>
+        entries: List<ApkStringEntry>,
+        targetLanguage: TranslationTargetLanguage = TranslationTargetLanguage.RUSSIAN
     ): BuiltApkInfo = withContext(Dispatchers.IO) {
         val replacements = LinkedHashMap<Int, String>()
         for (entry in entries) {
-            val ru = entry.translatedText?.trim()
-            if (!ru.isNullOrEmpty() && entry.isSelectedForTranslation) {
-                replacements[entry.poolIndex] = ru
+            val translated = entry.translatedText?.trim()
+            if (!translated.isNullOrEmpty() && entry.isSelectedForTranslation) {
+                replacements[entry.poolIndex] = translated
             }
         }
         require(replacements.isNotEmpty()) {
-            "Nu există șiruri traduse în rusă pentru a reconstrui APK-ul."
+            "Nu există șiruri traduse ${targetLanguage.inLanguageRo} pentru a reconstrui APK-ul."
         }
 
         val rebuiltArsc = ArscBinaryCodec.rewriteArsc(session.originalArscBytes, replacements)
@@ -301,8 +302,9 @@ object ApkPipeline {
             .removeSuffix(".apk")
             .removeSuffix(".APK")
             .removeSuffix("_RU")
+            .removeSuffix("_RO")
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val outputFileName = "${baseName}_RU.apk"
+        val outputFileName = "${baseName}${targetLanguage.fileSuffix}.apk"
         val signedOutputFile = File(exportsDir, outputFileName)
         if (signedOutputFile.exists()) signedOutputFile.delete()
 
@@ -319,7 +321,8 @@ object ApkPipeline {
             fileSizeBytes = signedOutputFile.length(),
             translatedCount = replacements.size,
             sha256Hex = sha256,
-            signatureSchemes = "APK v1 + v2 + v3"
+            signatureSchemes = "APK v1 + v2 + v3",
+            targetLanguage = targetLanguage
         )
     }
 
@@ -463,7 +466,8 @@ object ApkPipeline {
                     totalStrings = obj.getInt("totalStrings"),
                     translatedStrings = obj.getInt("translatedStrings"),
                     timestampMillis = obj.getLong("timestampMillis"),
-                    outputFileName = obj.optString("outputFileName").takeIf { it.isNotBlank() }
+                    outputFileName = obj.optString("outputFileName").takeIf { it.isNotBlank() },
+                    targetLanguageCode = obj.optString("targetLanguageCode", "RU").ifBlank { "RU" }
                 )
             }
         }.getOrDefault(emptyList())
@@ -484,6 +488,7 @@ object ApkPipeline {
                     put("translatedStrings", entry.translatedStrings)
                     put("timestampMillis", entry.timestampMillis)
                     put("outputFileName", entry.outputFileName ?: "")
+                    put("targetLanguageCode", entry.targetLanguageCode)
                 }
             )
         }

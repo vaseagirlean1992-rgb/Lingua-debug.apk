@@ -62,7 +62,7 @@ fun HistoryScreen(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Aici vor apărea toate pachetele APK traduse din engleză în rusă și semnate.",
+                text = "Aici vor apărea toate pachetele APK traduse în rusă sau română și semnate.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -140,7 +140,7 @@ private fun HistoryItemCard(item: TranslationProjectHistoryItem) {
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
-                        text = "${item.translatedStrings}/${item.totalStrings} RU",
+                        text = "${item.translatedStrings}/${item.totalStrings} ${item.targetLanguageCode}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

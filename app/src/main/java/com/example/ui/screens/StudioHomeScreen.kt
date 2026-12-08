@@ -43,6 +43,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.apk.ApkMetadata
+import com.example.apk.TranslationTargetLanguage
 import com.example.ui.ApkStudioUiState
 import com.example.ui.theme.HeroDarkBg
 import com.example.ui.theme.VerifiedEmerald
@@ -72,6 +76,7 @@ fun StudioHomeScreen(
     onPickApkClick: () -> Unit,
     onOpenInstalledAppsClick: () -> Unit,
     onLoadSampleClick: () -> Unit,
+    onTargetLanguageChange: (TranslationTargetLanguage) -> Unit,
     onTranslateAllClick: () -> Unit,
     onCancelTranslationClick: () -> Unit,
     onOpenStringsClick: () -> Unit,
@@ -127,6 +132,7 @@ fun StudioHomeScreen(
 
                 TranslationCockpitCard(
                     state = state,
+                    onTargetLanguageChange = onTargetLanguageChange,
                     onTranslateAllClick = onTranslateAllClick,
                     onCancelTranslationClick = onCancelTranslationClick,
                     onOpenStringsClick = onOpenStringsClick,
@@ -199,7 +205,7 @@ private fun HeroStudioCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "EN → RU • resources.arsc",
+                            text = "EN → RU / RO • resources.arsc",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White
                         )
@@ -207,13 +213,13 @@ private fun HeroStudioCard(
                 }
 
                 Text(
-                    text = "Traduce aplicații APK din engleză în rusă",
+                    text = "Traduce aplicații APK în rusă sau română",
                     style = MaterialTheme.typography.headlineMedium,
                     color = Color.White
                 )
 
                 Text(
-                    text = "Extrage automat șirurile din pachetul APK, traduce în rusă cu AI păstrând specificatorii (%s, %d), reconstruiește binar și semnează APK-ul.",
+                    text = "Extrage automat șirurile din APK, traduce în rusă sau română cu AI păstrând specificatorii (%s, %d), reconstruiește binar și semnează pachetul.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFFCBD5E1)
                 )
@@ -449,6 +455,7 @@ private fun InfoBadge(label: String) {
 @Composable
 private fun TranslationCockpitCard(
     state: ApkStudioUiState,
+    onTargetLanguageChange: (TranslationTargetLanguage) -> Unit,
     onTranslateAllClick: () -> Unit,
     onCancelTranslationClick: () -> Unit,
     onOpenStringsClick: () -> Unit,
@@ -457,6 +464,7 @@ private fun TranslationCockpitCard(
     val total = state.selectedCount.coerceAtLeast(1)
     val translated = state.translatedCount
     val progressFraction = (translated.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val targetLang = state.targetLanguage
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -473,7 +481,7 @@ private fun TranslationCockpitCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Progres traducere EN → RU",
+                    text = "Progres traducere EN → ${targetLang.code}",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -486,6 +494,36 @@ private fun TranslationCockpitCard(
                     },
                     fontWeight = FontWeight.Bold
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Alege limba țintă:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val languages = TranslationTargetLanguage.entries
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    languages.forEachIndexed { index, lang ->
+                        SegmentedButton(
+                            selected = targetLang == lang,
+                            onClick = { onTargetLanguageChange(lang) },
+                            enabled = !state.isTranslating,
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = languages.size),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("target_lang_${lang.code.lowercase()}")
+                        ) {
+                            Text(
+                                text = "${lang.displayNameRo} (${lang.code})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
 
             LinearProgressIndicator(
@@ -598,12 +636,12 @@ private fun TranslationCockpitCard(
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Pornește traducerea în rusă"
+                        contentDescription = "Pornește traducerea ${targetLang.inLanguageRo}",
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        if (translated == 0) "Traduce toate șirurile (EN → RU)"
-                        else "Traduce șirurile rămase"
+                        if (translated == 0) "Traduce ${targetLang.inLanguageRo} (EN → ${targetLang.code})"
+                        else "Traduce șirurile rămase (${targetLang.code})"
                     )
                 }
             }

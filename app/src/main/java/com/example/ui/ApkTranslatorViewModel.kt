@@ -14,6 +14,7 @@ import com.example.apk.BuiltApkInfo
 import com.example.apk.InstalledAppInfo
 import com.example.apk.LoadedApkSession
 import com.example.apk.TranslationProjectHistoryItem
+import com.example.apk.TranslationTargetLanguage
 import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -63,7 +64,8 @@ data class ApkStudioUiState(
     val isLoadingInstalledApps: Boolean = false,
     val installedApps: List<InstalledAppInfo> = emptyList(),
     val installedAppSearchQuery: String = "",
-    val includeSystemApps: Boolean = false
+    val includeSystemApps: Boolean = false,
+    val targetLanguage: TranslationTargetLanguage = TranslationTargetLanguage.RUSSIAN
 ) {
     val translatedCount: Int
         get() = strings.count { it.isTranslated }
@@ -158,6 +160,31 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
 
     fun setActiveTab(tab: StudioTab) {
         _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun setTargetLanguage(language: TranslationTargetLanguage) {
+        _uiState.update { current ->
+            if (current.targetLanguage == language || current.isTranslating) {
+                return@update current
+            }
+            val clearedStrings = if (current.strings.any { it.isTranslated }) {
+                current.strings.map { it.copy(translatedText = null, isEditedManually = false) }
+            } else {
+                current.strings
+            }
+            current.copy(
+                targetLanguage = language,
+                strings = clearedStrings,
+                editingEntry = null,
+                builtApkInfo = null,
+                lastCompletedDurationMillis = null,
+                elapsedMillis = 0L,
+                estimatedRemainingMillis = null,
+                statusMessage = if (current.strings.any { it.isTranslated }) {
+                    "Limba țintă a fost schimbată în ${language.displayNameRo}. Traducerile anterioare au fost resetate."
+                } else null
+            )
+        }
     }
 
     fun setSearchQuery(query: String) {
@@ -397,7 +424,8 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
         ApkTranslationCoordinator.startServiceFor(
             context = getApplication(),
             entries = pending,
-            appLabel = appContextLabel
+            appLabel = appContextLabel,
+            targetLanguage = state.targetLanguage
         )
     }
 
@@ -414,17 +442,19 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
             }
             return
         }
-        val entry = _uiState.value.strings.find { it.poolIndex == poolIndex } ?: return
-        val appContextLabel = _uiState.value.metadata?.appLabel ?: "Android App"
+        val state = _uiState.value
+        val entry = state.strings.find { it.poolIndex == poolIndex } ?: return
+        val appContextLabel = state.metadata?.appLabel ?: "Android App"
+        val targetLang = state.targetLanguage
         viewModelScope.launch {
             _uiState.update { it.copy(translatingSinglePoolIndex = poolIndex, errorMessage = null) }
             try {
-                val result = translator.translateBatch(listOf(entry), appContextLabel)
-                val ru = result[poolIndex]
+                val result = translator.translateBatch(listOf(entry), appContextLabel, targetLang)
+                val translated = result[poolIndex]
                 _uiState.update { current ->
                     val updatedList = current.strings.map {
-                        if (it.poolIndex == poolIndex && ru != null) {
-                            it.copy(translatedText = ru, isEditedManually = false)
+                        if (it.poolIndex == poolIndex && translated != null) {
+                            it.copy(translatedText = translated, isEditedManually = false)
                         } else it
                     }
                     val updatedEditing = updatedList.find { it.poolIndex == poolIndex }
@@ -498,11 +528,13 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
 
     fun buildAndSignApk() {
         val session = currentSession ?: return
-        val entries = _uiState.value.strings
+        val state = _uiState.value
+        val entries = state.strings
+        val targetLang = state.targetLanguage
         viewModelScope.launch {
             _uiState.update { it.copy(isBuildingApk = true, errorMessage = null, statusMessage = null) }
             try {
-                val built = ApkPipeline.buildAndSignTranslatedApk(getApplication(), session, entries)
+                val built = ApkPipeline.buildAndSignTranslatedApk(getApplication(), session, entries, targetLang)
                 val historyItem = TranslationProjectHistoryItem(
                     id = UUID.randomUUID().toString(),
                     fileName = session.metadata.fileName,
@@ -511,7 +543,8 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
                     totalStrings = entries.size,
                     translatedStrings = built.translatedCount,
                     timestampMillis = System.currentTimeMillis(),
-                    outputFileName = built.outputFileName
+                    outputFileName = built.outputFileName,
+                    targetLanguageCode = targetLang.code
                 )
                 ApkPipeline.appendHistory(getApplication(), historyItem)
                 _uiState.update {

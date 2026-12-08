@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.util.Log
 import com.example.apk.ApkStringEntry
+import com.example.apk.TranslationTargetLanguage
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -22,6 +23,7 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 class GeminiApkTranslator {
 
@@ -54,7 +56,7 @@ class GeminiApkTranslator {
                 items = Schema.obj(
                     properties = mapOf(
                         "id" to Schema.integer(description = "Original poolIndex integer from input"),
-                        "ru" to Schema.string(description = "Natural Russian UI translation preserving format specifiers")
+                        "tr" to Schema.string(description = "Natural target UI translation preserving format specifiers")
                     )
                 ),
                 description = "List of translated entries matching every input id"
@@ -62,15 +64,15 @@ class GeminiApkTranslator {
         )
     )
 
-    private val sharedSystemInstruction = content {
+    private fun buildSystemInstruction(targetLanguage: TranslationTargetLanguage) = content {
         text(
             """
-            You are an expert Android mobile app localizer translating UI strings from English into natural, idiomatic Russian (Русский).
+            You are an expert Android mobile app localizer translating UI strings from English into natural, idiomatic ${targetLanguage.englishName}.
             Rules:
-            1. Return ONLY valid JSON matching the provided schema.
-            2. Keep EVERY Android format specifier and escape sequence verbatim and in valid Russian grammar order: %s, %d, %f, %1${'$'}s, %2${'$'}d, %.2f, \n, \t, {0}, {1}, HTML tags (<b>, </b>, <i>, <br/>).
+            1. Return ONLY valid JSON matching the provided schema, putting the translated string in the `tr` field.
+            2. Keep EVERY Android format specifier and escape sequence verbatim and in valid target grammar order: %s, %d, %f, %1${'$'}s, %2${'$'}d, %.2f, \n, \t, {0}, {1}, HTML tags (<b>, </b>, <i>, <br/>).
             3. Use the resource `key` (e.g. btn_save, settings_title, empty_state) to pick concise, natural Android UI phrasing (buttons in infinitive/imperative, labels concise).
-            4. Keep brand names or technical tokens untouched when appropriate, while translating all English words into Russian Cyrillic.
+            4. Keep brand names or technical tokens untouched when appropriate, while translating all English words into ${targetLanguage.styleGuidance}.
             5. Return an item for every single `id` in the input array.
             """.trimIndent()
         )
@@ -85,28 +87,21 @@ class GeminiApkTranslator {
         }
     }
 
-    private val primaryModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
-            generationConfig = buildGenerationConfig(ThinkingLevel.LOW),
-            systemInstruction = sharedSystemInstruction
-        )
-    }
+    private val modelCache = ConcurrentHashMap<String, GenerativeModel>()
 
-    private val fallbackModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = buildGenerationConfig(ThinkingLevel.MINIMAL),
-            systemInstruction = sharedSystemInstruction
-        )
-    }
-
-    private val secondaryModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = buildGenerationConfig(ThinkingLevel.LOW),
-            systemInstruction = sharedSystemInstruction
-        )
+    private fun getModel(
+        modelName: String,
+        thinkingLevel: ThinkingLevel,
+        targetLanguage: TranslationTargetLanguage
+    ): GenerativeModel {
+        val cacheKey = "${modelName}_${targetLanguage.code}"
+        return modelCache.getOrPut(cacheKey) {
+            Firebase.ai.generativeModel(
+                modelName = modelName,
+                generationConfig = buildGenerationConfig(thinkingLevel),
+                systemInstruction = buildSystemInstruction(targetLanguage)
+            )
+        }
     }
 
     @Volatile
@@ -117,18 +112,19 @@ class GeminiApkTranslator {
 
     suspend fun translateBatch(
         batch: List<ApkStringEntry>,
-        appContextLabel: String
+        appContextLabel: String,
+        targetLanguage: TranslationTargetLanguage = TranslationTargetLanguage.RUSSIAN
     ): Map<Int, String> {
         if (batch.isEmpty()) return emptyMap()
 
         return try {
-            executeBatchCall(batch, appContextLabel)
+            executeBatchCall(batch, appContextLabel, targetLanguage)
         } catch (e: JSONException) {
             if (batch.size > 1) {
                 Log.w(TAG, "Batch of ${batch.size} returned incomplete JSON; splitting in half", e)
                 val mid = batch.size / 2
-                val left = translateBatch(batch.subList(0, mid), appContextLabel)
-                val right = translateBatch(batch.subList(mid, batch.size), appContextLabel)
+                val left = translateBatch(batch.subList(0, mid), appContextLabel, targetLanguage)
+                val right = translateBatch(batch.subList(mid, batch.size), appContextLabel, targetLanguage)
                 LinkedHashMap<Int, String>(left.size + right.size).apply {
                     putAll(left)
                     putAll(right)
@@ -141,7 +137,8 @@ class GeminiApkTranslator {
 
     private suspend fun executeBatchCall(
         batch: List<ApkStringEntry>,
-        appContextLabel: String
+        appContextLabel: String,
+        targetLanguage: TranslationTargetLanguage
     ): Map<Int, String> {
         val inputArray = JSONArray()
         for (item in batch) {
@@ -157,11 +154,11 @@ class GeminiApkTranslator {
 
         val prompt = """
             App name/context: "$appContextLabel"
-            Translate the following ${batch.size} Android UI strings from English to Russian:
+            Translate the following ${batch.size} Android UI strings from English to ${targetLanguage.englishName}:
             $inputArray
         """.trimIndent()
 
-        val jsonString = runWithFallbackAndRetry { model ->
+        val jsonString = runWithFallbackAndRetry(targetLanguage) { model ->
             val buffer = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
                 val delta = chunk.text
@@ -182,9 +179,9 @@ class GeminiApkTranslator {
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
             val id = obj.getInt("id")
-            val ru = obj.getString("ru")
-            if (ru.isNotBlank()) {
-                result[id] = ru
+            val translated = obj.optString("tr").ifBlank { obj.optString("ru") }
+            if (translated.isNotBlank()) {
+                result[id] = translated
             }
         }
         return result
@@ -212,8 +209,13 @@ class GeminiApkTranslator {
     }
 
     private suspend fun <T> runWithFallbackAndRetry(
+        targetLanguage: TranslationTargetLanguage,
         block: suspend (GenerativeModel) -> T
     ): T {
+        val primaryModel = getModel("gemini-4-hydrogen", ThinkingLevel.LOW, targetLanguage)
+        val fallbackModel = getModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, targetLanguage)
+        val secondaryModel = getModel("gemini-3.8-flash", ThinkingLevel.LOW, targetLanguage)
+
         val attemptPlan = buildList {
             if (!primaryDailyQuotaExhausted) {
                 add(Triple("primary", primaryModel, PRIMARY_TIMEOUT_MS) to 0L)

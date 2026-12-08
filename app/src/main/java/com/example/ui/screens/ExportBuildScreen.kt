@@ -229,7 +229,7 @@ private fun BuiltApkResultCard(
             }
 
             SummaryMetricRow("Dimensiune fișier", formatSize(built.fileSizeBytes))
-            SummaryMetricRow("Șiruri în rusă injectate", "${built.translatedCount}")
+            SummaryMetricRow("Șiruri ${built.targetLanguage.inLanguageRo} injectate", "${built.translatedCount}")
             SummaryMetricRow("Scheme semnătură", built.signatureSchemes)
 
             Surface(

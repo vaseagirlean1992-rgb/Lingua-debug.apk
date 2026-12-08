@@ -276,6 +276,7 @@ fun ApkLinguaApp(
                             },
                             onOpenInstalledAppsClick = { viewModel.openInstalledAppsPicker() },
                             onLoadSampleClick = { viewModel.loadSampleApk() },
+                            onTargetLanguageChange = { viewModel.setTargetLanguage(it) },
                             onTranslateAllClick = startTranslationWithNotificationPermission,
                             onCancelTranslationClick = { viewModel.cancelTranslation() },
                             onOpenStringsClick = { viewModel.setActiveTab(StudioTab.STRINGS) },

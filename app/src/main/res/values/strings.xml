@@ -1,13 +1,13 @@
 <resources>
     <string name="app_name">APK Lingua</string>
-    <string name="studio_tagline">Traducător binar APK • Engleză → Rusă</string>
+    <string name="studio_tagline">Traducător binar APK • Engleză → Rusă / Română</string>
     <string name="nav_studio">Studio</string>
     <string name="nav_strings">Șiruri</string>
     <string name="nav_export">Export</string>
     <string name="nav_history">Istoric</string>
     <string name="action_pick_apk">Selectează fișier APK</string>
     <string name="action_load_sample_apk">Încarcă APK demonstrativ</string>
-    <string name="action_translate_all">Traduce tot (EN → RU)</string>
+    <string name="action_translate_all">Traduce tot (EN → RU / RO)</string>
     <string name="action_stop_translation">Oprește traducerea</string>
     <string name="action_build_signed_apk">Construiește și semnează APK</string>
     <string name="action_save_apk">Salvează APK tradus</string>
@@ -16,14 +16,14 @@
     <string name="filter_pending">Netraduse</string>
     <string name="filter_translated">Traduse</string>
     <string name="filter_edited">Editate</string>
-    <string name="search_strings_hint">Caută după cheie sau text EN / RU...</string>
+    <string name="search_strings_hint">Caută după cheie sau text EN / RU / RO...</string>
     <string name="empty_studio_title">Niciun APK încărcat</string>
     <string name="empty_studio_body">Importă orice fișier .apk din telefon sau testează fluxul complet cu un APK demonstrativ cu resurse binare reale.</string>
-    <string name="dialog_edit_title">Editează traducerea în rusă</string>
+    <string name="dialog_edit_title">Editează traducerea</string>
     <string name="dialog_save">Salvează</string>
     <string name="dialog_cancel">Anulează</string>
     <string name="label_source_en">Engleză (original)</string>
-    <string name="label_target_ru">Rusă (traducere)</string>
+    <string name="label_target_ru">Traducere (RU / RO)</string>
     <string name="label_resource_key">Cheie resursă</string>
     <string name="warning_placeholder_mismatch">Atenție: verifică specificatorii de format (%s, %d)</string>
 </resources>

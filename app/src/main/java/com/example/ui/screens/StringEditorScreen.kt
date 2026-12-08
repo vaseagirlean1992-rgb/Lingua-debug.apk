@@ -93,7 +93,7 @@ fun StringEditorScreen(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "După încărcare, vei putea inspecta, filtra și edita fiecare șir englez-rus.",
+                text = "După încărcare, vei putea inspecta, filtra și edita fiecare șir tradus.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -129,7 +129,7 @@ fun StringEditorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("search_strings_input"),
-                placeholder = { Text("Caută după cheie sau text EN / RU...") },
+                placeholder = { Text("Caută după cheie sau text EN / ${state.targetLanguage.code}...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Caută") },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
@@ -206,6 +206,7 @@ fun StringEditorScreen(
             items(filtered, key = { it.poolIndex }) { entry ->
                 StringEntryCard(
                     entry = entry,
+                    targetCode = state.targetLanguage.code,
                     isTranslatingThis = state.translatingSinglePoolIndex == entry.poolIndex,
                     onToggleSelect = { onToggleSelect(entry.poolIndex) },
                     onClick = { onEditEntry(entry) }
@@ -218,9 +219,10 @@ fun StringEditorScreen(
     if (editing != null) {
         EditTranslationDialog(
             entry = editing,
+            targetLanguageName = state.targetLanguage.displayNameRo,
             isTranslatingThis = state.translatingSinglePoolIndex == editing.poolIndex,
             onDismiss = onDismissEditor,
-            onSave = { newRu -> onSaveManualEdit(editing.poolIndex, newRu) },
+            onSave = { newText -> onSaveManualEdit(editing.poolIndex, newText) },
             onRetranslate = { onRetranslateSingle(editing.poolIndex) }
         )
     }
@@ -229,6 +231,7 @@ fun StringEditorScreen(
 @Composable
 private fun StringEntryCard(
     entry: ApkStringEntry,
+    targetCode: String,
     isTranslatingThis: Boolean,
     onToggleSelect: () -> Unit,
     onClick: () -> Unit
@@ -321,9 +324,9 @@ private fun StringEntryCard(
                 ) {
                     Text(
                         text = if (entry.isTranslated) {
-                            "RU: ${entry.translatedText}"
+                            "$targetCode: ${entry.translatedText}"
                         } else {
-                            "RU: (netradus — atinge pentru editare)"
+                            "$targetCode: (netradus — atinge pentru editare)"
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = if (entry.isTranslated) FontWeight.Medium else FontWeight.Normal,
@@ -357,6 +360,7 @@ private fun StringEntryCard(
 @Composable
 private fun EditTranslationDialog(
     entry: ApkStringEntry,
+    targetLanguageName: String,
     isTranslatingThis: Boolean,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
@@ -405,7 +409,7 @@ private fun EditTranslationDialog(
                 OutlinedTextField(
                     value = draftText,
                     onValueChange = { draftText = it },
-                    label = { Text("Rusă (traducere)") },
+                    label = { Text("$targetLanguageName (traducere)") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("edit_russian_input"),

@@ -526,4 +526,31 @@ class ArscBinaryCodecTest {
             put(entriesData)
         }.array()
     }
+
+    @Test
+    fun romanianDiacritics_rewriteAndParse_preservesUtf8AndUtf16AndLanguageCodes() {
+        val sampleRo = "Descarcă și salvează fișiere în siguranță — ĂÂÎȘȚăâîșț"
+        val utf8Bytes = buildMinimalArsc(
+            isUtf8 = true,
+            strings = listOf("Download and save files safely"),
+            styles = emptyList()
+        )
+        val utf8Parsed = ArscBinaryCodec.parse(ArscBinaryCodec.rewriteArsc(utf8Bytes, mapOf(0 to sampleRo)))
+        assertEquals(sampleRo, utf8Parsed.globalPool.strings[0])
+
+        val utf16Bytes = buildMinimalArsc(
+            isUtf8 = false,
+            strings = listOf("Download and save files safely"),
+            styles = emptyList()
+        )
+        val utf16Parsed = ArscBinaryCodec.parse(ArscBinaryCodec.rewriteArsc(utf16Bytes, mapOf(0 to sampleRo)))
+        assertEquals(sampleRo, utf16Parsed.globalPool.strings[0])
+
+        assertEquals("_RO", com.example.apk.TranslationTargetLanguage.ROMANIAN.fileSuffix)
+        assertEquals("_RU", com.example.apk.TranslationTargetLanguage.RUSSIAN.fileSuffix)
+        assertEquals(
+            com.example.apk.TranslationTargetLanguage.ROMANIAN,
+            com.example.apk.TranslationTargetLanguage.fromCode("RO")
+        )
+    }
 }

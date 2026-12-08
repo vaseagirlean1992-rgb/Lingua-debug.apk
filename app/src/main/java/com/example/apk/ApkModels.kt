@@ -44,13 +44,46 @@ data class ApkMetadata(
     val detectedFramework: String? = null
 )
 
+enum class TranslationTargetLanguage(
+    val code: String,
+    val fileSuffix: String,
+    val displayNameRo: String,
+    val inLanguageRo: String,
+    val englishName: String,
+    val styleGuidance: String
+) {
+    RUSSIAN(
+        code = "RU",
+        fileSuffix = "_RU",
+        displayNameRo = "Rusă",
+        inLanguageRo = "în rusă",
+        englishName = "Russian (Русский)",
+        styleGuidance = "Russian Cyrillic"
+    ),
+    ROMANIAN(
+        code = "RO",
+        fileSuffix = "_RO",
+        displayNameRo = "Română",
+        inLanguageRo = "în română",
+        englishName = "Romanian (Română)",
+        styleGuidance = "natural Romanian with proper diacritics (ă, â, î, ș, ț)"
+    );
+
+    companion object {
+        fun fromCode(code: String?): TranslationTargetLanguage {
+            return entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: RUSSIAN
+        }
+    }
+}
+
 data class BuiltApkInfo(
     val outputFilePath: String,
     val outputFileName: String,
     val fileSizeBytes: Long,
     val translatedCount: Int,
     val sha256Hex: String,
-    val signatureSchemes: String
+    val signatureSchemes: String,
+    val targetLanguage: TranslationTargetLanguage = TranslationTargetLanguage.RUSSIAN
 )
 
 data class TranslationProjectHistoryItem(
@@ -61,7 +94,8 @@ data class TranslationProjectHistoryItem(
     val totalStrings: Int,
     val translatedStrings: Int,
     val timestampMillis: Long,
-    val outputFileName: String?
+    val outputFileName: String?,
+    val targetLanguageCode: String = "RU"
 )
 
 data class InstalledAppInfo(

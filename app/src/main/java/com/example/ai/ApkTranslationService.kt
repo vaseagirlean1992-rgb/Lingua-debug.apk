@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.apk.ApkStringEntry
+import com.example.apk.TranslationTargetLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,7 @@ data class TranslationRunSnapshot(
     val elapsedMillis: Long = 0L,
     val estimatedRemainingMillis: Long? = null,
     val lastCompletedDurationMillis: Long? = null,
+    val targetLanguage: TranslationTargetLanguage = TranslationTargetLanguage.RUSSIAN,
     val translatedResults: Map<Int, String> = emptyMap(),
     val errorMessage: String? = null,
     val statusMessage: String? = null
@@ -57,13 +59,19 @@ object ApkTranslationCoordinator {
     var appContextLabel: String = "Android App"
         private set
 
+    @Volatile
+    var targetLanguage: TranslationTargetLanguage = TranslationTargetLanguage.RUSSIAN
+        private set
+
     fun startServiceFor(
         context: Context,
         entries: List<ApkStringEntry>,
-        appLabel: String
+        appLabel: String,
+        targetLanguage: TranslationTargetLanguage = TranslationTargetLanguage.RUSSIAN
     ) {
         pendingBatchEntries = entries
         appContextLabel = appLabel
+        this.targetLanguage = targetLanguage
         _snapshot.value = TranslationRunSnapshot(
             isRunning = true,
             completedInRun = 0,
@@ -71,6 +79,7 @@ object ApkTranslationCoordinator {
             elapsedMillis = 0L,
             estimatedRemainingMillis = estimateInitialDurationMs(entries.size),
             lastCompletedDurationMillis = null,
+            targetLanguage = targetLanguage,
             translatedResults = emptyMap(),
             errorMessage = null,
             statusMessage = null
@@ -147,6 +156,7 @@ class ApkTranslationService : Service() {
 
         val entries = ApkTranslationCoordinator.pendingBatchEntries
         val appLabel = ApkTranslationCoordinator.appContextLabel
+        val targetLang = ApkTranslationCoordinator.targetLanguage
         if (entries.isEmpty()) {
             stopSelf()
             return START_NOT_STICKY
@@ -157,16 +167,21 @@ class ApkTranslationService : Service() {
                 completed = 0,
                 total = entries.size,
                 elapsedMillis = 0L,
-                etaMillis = ApkTranslationCoordinator.snapshot.value.estimatedRemainingMillis
+                etaMillis = ApkTranslationCoordinator.snapshot.value.estimatedRemainingMillis,
+                targetLanguage = targetLang
             )
         )
         acquireWakeLock()
-        startTranslationWork(entries, appLabel)
+        startTranslationWork(entries, appLabel, targetLang)
 
         return START_NOT_STICKY
     }
 
-    private fun startTranslationWork(entries: List<ApkStringEntry>, appLabel: String) {
+    private fun startTranslationWork(
+        entries: List<ApkStringEntry>,
+        appLabel: String,
+        targetLanguage: TranslationTargetLanguage
+    ) {
         translationJob?.cancel()
         tickerJob?.cancel()
 
@@ -186,7 +201,7 @@ class ApkTranslationService : Service() {
                     )
                 }
                 if (elapsed % 2_000L < 1_000L) {
-                    updateNotification(snap.completedInRun, snap.totalInRun, elapsed, eta)
+                    updateNotification(snap.completedInRun, snap.totalInRun, elapsed, eta, targetLanguage)
                 }
             }
         }
@@ -198,7 +213,7 @@ class ApkTranslationService : Service() {
                     if (batchIndex > 0) {
                         delay(350L)
                     }
-                    val translatedMap = translator.translateBatch(batch, appLabel)
+                    val translatedMap = translator.translateBatch(batch, appLabel, targetLanguage)
                     completedCount += batch.size
                     val elapsed = System.currentTimeMillis() - startTime
                     val eta = computeEta(elapsed, completedCount, entries.size, null)
@@ -213,7 +228,7 @@ class ApkTranslationService : Service() {
                             translatedResults = merged
                         )
                     }
-                    updateNotification(completedCount, entries.size, elapsed, eta)
+                    updateNotification(completedCount, entries.size, elapsed, eta, targetLanguage)
                 }
 
                 val totalElapsed = System.currentTimeMillis() - startTime
@@ -224,7 +239,7 @@ class ApkTranslationService : Service() {
                         elapsedMillis = totalElapsed,
                         estimatedRemainingMillis = 0L,
                         lastCompletedDurationMillis = totalElapsed,
-                        statusMessage = "Traducere finalizată pentru $completedCount șiruri în ${formatDuration(totalElapsed)}."
+                        statusMessage = "Traducere ${targetLanguage.inLanguageRo} finalizată pentru $completedCount șiruri în ${formatDuration(totalElapsed)}."
                     )
                 }
             } catch (e: TimeoutCancellationException) {
@@ -354,12 +369,13 @@ class ApkTranslationService : Service() {
         completed: Int,
         total: Int,
         elapsedMillis: Long,
-        etaMillis: Long?
+        etaMillis: Long?,
+        targetLanguage: TranslationTargetLanguage
     ) {
         val manager = getSystemService(NotificationManager::class.java) ?: return
         manager.notify(
             NOTIFICATION_ID,
-            buildNotification(completed, total, elapsedMillis, etaMillis)
+            buildNotification(completed, total, elapsedMillis, etaMillis, targetLanguage)
         )
     }
 
@@ -367,7 +383,8 @@ class ApkTranslationService : Service() {
         completed: Int,
         total: Int,
         elapsedMillis: Long,
-        etaMillis: Long?
+        etaMillis: Long?,
+        targetLanguage: TranslationTargetLanguage
     ): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
@@ -393,7 +410,7 @@ class ApkTranslationService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("APK Lingua traduce în rusă...")
+            .setContentTitle("APK Lingua traduce ${targetLanguage.inLanguageRo}...")
             .setContentText(contentText)
             .setProgress(total.coerceAtLeast(1), completed, completed == 0)
             .setOngoing(true)
