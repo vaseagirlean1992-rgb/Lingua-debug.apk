@@ -11,6 +11,7 @@ import com.example.apk.ApkMetadata
 import com.example.apk.ApkPipeline
 import com.example.apk.ApkStringEntry
 import com.example.apk.BuiltApkInfo
+import com.example.apk.InstalledAppInfo
 import com.example.apk.LoadedApkSession
 import com.example.apk.TranslationProjectHistoryItem
 import com.google.firebase.FirebaseApp
@@ -57,7 +58,12 @@ data class ApkStudioUiState(
     val translatingSinglePoolIndex: Int? = null,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
-    val history: List<TranslationProjectHistoryItem> = emptyList()
+    val history: List<TranslationProjectHistoryItem> = emptyList(),
+    val showInstalledAppsSheet: Boolean = false,
+    val isLoadingInstalledApps: Boolean = false,
+    val installedApps: List<InstalledAppInfo> = emptyList(),
+    val installedAppSearchQuery: String = "",
+    val includeSystemApps: Boolean = false
 ) {
     val translatedCount: Int
         get() = strings.count { it.isTranslated }
@@ -105,6 +111,7 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
 
     private val translator = GeminiApkTranslator()
     private var currentSession: LoadedApkSession? = null
+    private var pendingExtractedSourcePath: String? = null
 
     private val _uiState = MutableStateFlow(
         ApkStudioUiState(history = ApkPipeline.loadHistory(application))
@@ -248,6 +255,117 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
                         isLoadingApk = false,
                         errorMessage = e.localizedMessage ?: "Eroare la generarea APK-ului demonstrativ."
                     )
+                }
+            }
+        }
+    }
+
+    fun openInstalledAppsPicker() {
+        _uiState.update {
+            it.copy(
+                showInstalledAppsSheet = true,
+                isLoadingInstalledApps = true,
+                installedAppSearchQuery = ""
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val apps = ApkPipeline.listInstalledApps(getApplication())
+                _uiState.update {
+                    it.copy(
+                        isLoadingInstalledApps = false,
+                        installedApps = apps
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to list installed apps", e)
+                _uiState.update {
+                    it.copy(
+                        isLoadingInstalledApps = false,
+                        errorMessage = e.localizedMessage ?: "Nu s-au putut încărca aplicațiile instalate."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissInstalledAppsPicker() {
+        _uiState.update { it.copy(showInstalledAppsSheet = false) }
+    }
+
+    fun setInstalledAppSearchQuery(query: String) {
+        _uiState.update { it.copy(installedAppSearchQuery = query) }
+    }
+
+    fun toggleIncludeSystemApps(include: Boolean) {
+        _uiState.update { it.copy(includeSystemApps = include) }
+    }
+
+    fun importInstalledApp(app: InstalledAppInfo) {
+        if (_uiState.value.isTranslating) {
+            ApkTranslationCoordinator.stopService(getApplication())
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    showInstalledAppsSheet = false,
+                    isLoadingApk = true,
+                    errorMessage = null,
+                    statusMessage = null,
+                    builtApkInfo = null,
+                    lastCompletedDurationMillis = null,
+                    elapsedMillis = 0L
+                )
+            }
+            try {
+                val session = ApkPipeline.extractAndInspectInstalledApp(getApplication(), app)
+                currentSession = session
+                val splitNote = if (app.isSplitApk) {
+                    " (Split AAB — extras base.apk)"
+                } else ""
+                _uiState.update {
+                    it.copy(
+                        isLoadingApk = false,
+                        metadata = session.metadata,
+                        strings = session.strings,
+                        statusMessage = "APK extras din ${app.appLabel}$splitNote: ${session.strings.size} șiruri pregătite."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to extract APK from installed app", e)
+                _uiState.update {
+                    it.copy(
+                        isLoadingApk = false,
+                        errorMessage = e.localizedMessage ?: "Nu s-a putut extrage APK-ul din ${app.appLabel}."
+                    )
+                }
+            }
+        }
+    }
+
+    fun setPendingExtractedSaveSource(sourcePath: String) {
+        pendingExtractedSourcePath = sourcePath
+    }
+
+    fun saveExtractedApkToUri(targetUri: Uri) {
+        val path = pendingExtractedSourcePath ?: return
+        pendingExtractedSourcePath = null
+        viewModelScope.launch {
+            try {
+                val source = File(path)
+                require(source.exists() && source.canRead()) { "Fișierul APK sursă nu este accesibil." }
+                ApkPipeline.copyFileToUri(getApplication(), source, targetUri)
+                _uiState.update { it.copy(statusMessage = "APK-ul original a fost extras și salvat cu succes.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to save extracted original APK", e)
+                _uiState.update {
+                    it.copy(errorMessage = e.localizedMessage ?: "Nu s-a putut salva APK-ul extras.")
                 }
             }
         }

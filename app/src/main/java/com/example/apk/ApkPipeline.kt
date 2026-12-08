@@ -1,7 +1,11 @@
 package com.example.apk
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import com.android.apksig.ApkSigner
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +69,103 @@ object ApkPipeline {
             sampleUnsigned.delete()
             inspectApkFile(sampleSigned, "QuickNotesPro_demo.apk", isSample = true)
         }
+
+    suspend fun listInstalledApps(context: Context): List<InstalledAppInfo> =
+        withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(
+                    launcherIntent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+            }
+
+            val seenPackages = HashSet<String>()
+            val results = ArrayList<InstalledAppInfo>()
+
+            for (ri in resolveInfos) {
+                val appInfo = ri.activityInfo?.applicationInfo ?: continue
+                val pkg = appInfo.packageName ?: continue
+                if (pkg == context.packageName || !seenPackages.add(pkg)) continue
+
+                val sourcePath = appInfo.publicSourceDir ?: appInfo.sourceDir ?: continue
+                val apkFile = File(sourcePath)
+                if (!apkFile.exists() || !apkFile.canRead() || apkFile.length() <= 0L) continue
+
+                val pkgInfo = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(pkg, 0)
+                    }
+                }.getOrNull()
+
+                val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: pkg.substringAfterLast('.')
+                val versionName = pkgInfo?.versionName?.takeIf { it.isNotBlank() } ?: "1.0"
+                val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pkgInfo?.longVersionCode ?: 1L
+                } else {
+                    @Suppress("DEPRECATION")
+                    pkgInfo?.versionCode?.toLong() ?: 1L
+                }
+                val splits = appInfo.splitPublicSourceDirs ?: appInfo.splitSourceDirs
+                val splitCount = splits?.size ?: 0
+                val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                    (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+
+                results.add(
+                    InstalledAppInfo(
+                        packageName = pkg,
+                        appLabel = label,
+                        versionName = versionName,
+                        versionCode = versionCode,
+                        sourceApkPath = sourcePath,
+                        fileSizeBytes = apkFile.length(),
+                        isSplitApk = splitCount > 0,
+                        splitCount = splitCount,
+                        isSystemApp = isSystem
+                    )
+                )
+            }
+
+            results.sortedWith(
+                compareBy<InstalledAppInfo> { it.isSystemApp }
+                    .thenBy { it.appLabel.lowercase() }
+            )
+        }
+
+    suspend fun extractAndInspectInstalledApp(
+        context: Context,
+        app: InstalledAppInfo
+    ): LoadedApkSession = withContext(Dispatchers.IO) {
+        val sourceFile = File(app.sourceApkPath)
+        require(sourceFile.exists() && sourceFile.canRead() && sourceFile.length() > 0L) {
+            "Nu s-a putut accesa fișierul APK pentru ${app.appLabel}."
+        }
+        val workspace = File(context.cacheDir, WORKSPACE_DIR).apply { mkdirs() }
+        val safePkg = app.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeVer = app.versionName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val displayName = "${safePkg}_v${safeVer}.apk"
+        val destFile = File(workspace, "extracted_${System.currentTimeMillis()}_$displayName")
+
+        FileInputStream(sourceFile).use { input ->
+            FileOutputStream(destFile).use { output ->
+                input.copyTo(output, bufferSize = 64 * 1024)
+            }
+        }
+
+        inspectApkFile(destFile, displayName, isSample = false)
+    }
 
     fun inspectApkFile(
         apkFile: File,

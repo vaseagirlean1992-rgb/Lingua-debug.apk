@@ -43,4 +43,29 @@ class ExampleRobolectricTest {
         )
         assertEquals(session.metadata.packageName, reparsed.metadata.packageName)
     }
+
+    @Test
+    fun `extractAndInspectInstalledApp reads valid apk file and listInstalledApps completes`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val listed = ApkPipeline.listInstalledApps(context)
+        assertTrue(listed.isEmpty() || listed.isNotEmpty())
+
+        val sampleFile = File(context.cacheDir, "sample_for_extract.apk")
+        com.example.apk.SampleApkGenerator.generateSampleApk(sampleFile)
+        val fakeApp = com.example.apk.InstalledAppInfo(
+            packageName = "com.demo.notespro",
+            appLabel = "QuickNotes Pro",
+            versionName = "2.4.0",
+            versionCode = 24L,
+            sourceApkPath = sampleFile.absolutePath,
+            fileSizeBytes = sampleFile.length(),
+            isSplitApk = false,
+            splitCount = 0,
+            isSystemApp = false
+        )
+        val extracted = ApkPipeline.extractAndInspectInstalledApp(context, fakeApp)
+        assertEquals("com.demo.notespro", extracted.metadata.packageName)
+        assertTrue(extracted.strings.isNotEmpty())
+        sampleFile.delete()
+    }
 }

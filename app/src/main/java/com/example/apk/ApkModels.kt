@@ -61,3 +61,15 @@ data class TranslationProjectHistoryItem(
     val timestampMillis: Long,
     val outputFileName: String?
 )
+
+data class InstalledAppInfo(
+    val packageName: String,
+    val appLabel: String,
+    val versionName: String,
+    val versionCode: Long,
+    val sourceApkPath: String,
+    val fileSizeBytes: Long,
+    val isSplitApk: Boolean,
+    val splitCount: Int,
+    val isSystemApp: Boolean
+)

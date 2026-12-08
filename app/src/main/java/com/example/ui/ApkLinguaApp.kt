@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.screens.ExportBuildScreen
 import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.InstalledAppsSheet
 import com.example.ui.screens.StringEditorScreen
 import com.example.ui.screens.StudioHomeScreen
 import java.io.File
@@ -120,6 +121,14 @@ fun ApkLinguaApp(
         }
     }
 
+    val saveExtractedApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.saveExtractedApkToUri(uri)
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
@@ -155,7 +164,11 @@ fun ApkLinguaApp(
         }
     }
 
-    BackHandler(enabled = state.activeTab != StudioTab.STUDIO) {
+    BackHandler(enabled = state.showInstalledAppsSheet) {
+        viewModel.dismissInstalledAppsPicker()
+    }
+
+    BackHandler(enabled = !state.showInstalledAppsSheet && state.activeTab != StudioTab.STUDIO) {
         viewModel.setActiveTab(StudioTab.STUDIO)
     }
 
@@ -261,6 +274,7 @@ fun ApkLinguaApp(
                                     )
                                 )
                             },
+                            onOpenInstalledAppsClick = { viewModel.openInstalledAppsPicker() },
                             onLoadSampleClick = { viewModel.loadSampleApk() },
                             onTranslateAllClick = startTranslationWithNotificationPermission,
                             onCancelTranslationClick = { viewModel.cancelTranslation() },
@@ -296,6 +310,25 @@ fun ApkLinguaApp(
                     }
                 }
             }
+        }
+
+        if (state.showInstalledAppsSheet) {
+            InstalledAppsSheet(
+                apps = state.installedApps,
+                isLoading = state.isLoadingInstalledApps,
+                searchQuery = state.installedAppSearchQuery,
+                includeSystemApps = state.includeSystemApps,
+                onSearchChange = { viewModel.setInstalledAppSearchQuery(it) },
+                onToggleSystemApps = { viewModel.toggleIncludeSystemApps(it) },
+                onSelectAppForTranslation = { app -> viewModel.importInstalledApp(app) },
+                onSaveOriginalApk = { app ->
+                    viewModel.setPendingExtractedSaveSource(app.sourceApkPath)
+                    val safePkg = app.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val safeVer = app.versionName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    saveExtractedApkLauncher.launch("${safePkg}_v${safeVer}.apk")
+                },
+                onDismiss = { viewModel.dismissInstalledAppsPicker() }
+            )
         }
     }
 }

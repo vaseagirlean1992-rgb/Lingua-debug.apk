@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
@@ -67,6 +68,7 @@ import java.util.Locale
 fun StudioHomeScreen(
     state: ApkStudioUiState,
     onPickApkClick: () -> Unit,
+    onOpenInstalledAppsClick: () -> Unit,
     onLoadSampleClick: () -> Unit,
     onTranslateAllClick: () -> Unit,
     onCancelTranslationClick: () -> Unit,
@@ -91,6 +93,7 @@ fun StudioHomeScreen(
             HeroStudioCard(
                 isLoadingApk = state.isLoadingApk,
                 onPickApkClick = onPickApkClick,
+                onOpenInstalledAppsClick = onOpenInstalledAppsClick,
                 onLoadSampleClick = onLoadSampleClick
             )
 
@@ -138,6 +141,7 @@ fun StudioHomeScreen(
 private fun HeroStudioCard(
     isLoadingApk: Boolean,
     onPickApkClick: () -> Unit,
+    onOpenInstalledAppsClick: () -> Unit,
     onLoadSampleClick: () -> Unit
 ) {
     ElevatedCard(
@@ -153,17 +157,14 @@ private fun HeroStudioCard(
             Image(
                 painter = painterResource(id = R.drawable.img_translator_hero_1796741083141),
                 contentDescription = "Ilustrație studio traducere APK din engleză în rusă",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(210.dp),
+                modifier = Modifier.matchParentSize(),
                 contentScale = ContentScale.Crop,
                 alpha = 0.55f
             )
 
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(210.dp)
+                    .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -262,6 +263,31 @@ private fun HeroStudioCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+
+                OutlinedButton(
+                    onClick = onOpenInstalledAppsClick,
+                    enabled = !isLoadingApk,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color.White,
+                        containerColor = Color.White.copy(alpha = 0.08f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("extract_installed_app_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Apps,
+                        contentDescription = "Extrage APK din aplicație instalată",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Extrage APK din aplicație instalată",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
