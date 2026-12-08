@@ -24,7 +24,8 @@ object BinaryXmlParser {
         val versionName: String,
         val versionCode: String,
         val minSdk: String,
-        val targetSdk: String
+        val targetSdk: String,
+        val nonUiReferencedResIds: Set<Int> = emptySet()
     )
 
     fun parseManifest(
@@ -49,6 +50,7 @@ object BinaryXmlParser {
         var versionCode = "1"
         var minSdk = "-"
         var targetSdk = "-"
+        val nonUiRefs = HashSet<Int>()
 
         var offset = rootHeaderSize
         while (offset + 8 <= rootSize) {
@@ -74,6 +76,12 @@ object BinaryXmlParser {
                     val valueType = manifestBytes[attrOff + 15].toInt() and 0xFF
                     val valueData = buf.getInt(attrOff + 16)
                     val attrName = stringPool?.strings?.getOrNull(attrNameIdx).orEmpty()
+
+                    if (valueType == TYPE_REFERENCE && valueData != 0) {
+                        if (attrName != "label" && attrName != "description") {
+                            nonUiRefs.add(valueData)
+                        }
+                    }
 
                     val stringVal = when {
                         valueType == TYPE_STRING && rawValIdx >= 0 ->
@@ -123,7 +131,8 @@ object BinaryXmlParser {
             versionName = versionName,
             versionCode = versionCode,
             minSdk = minSdk,
-            targetSdk = targetSdk
+            targetSdk = targetSdk,
+            nonUiReferencedResIds = nonUiRefs
         )
     }
 }

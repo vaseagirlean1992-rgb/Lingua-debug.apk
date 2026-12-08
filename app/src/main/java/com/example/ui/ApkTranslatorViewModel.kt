@@ -70,8 +70,8 @@ data class ApkStudioUiState(
 
     val estimatedTotalRemainingTextSeconds: Long
         get() {
-            val batches = ((pendingSelectedCount + 24) / 25).coerceAtLeast(1)
-            return if (pendingSelectedCount == 0) 0L else batches * 3L
+            val batches = ((pendingSelectedCount + 44) / 45).coerceAtLeast(1)
+            return if (pendingSelectedCount == 0) 0L else batches * 4L
         }
 
     val warningCount: Int

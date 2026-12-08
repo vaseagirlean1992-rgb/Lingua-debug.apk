@@ -101,6 +101,20 @@ class GeminiApkTranslator {
         )
     }
 
+    private val secondaryModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = buildGenerationConfig(ThinkingLevel.LOW),
+            systemInstruction = sharedSystemInstruction
+        )
+    }
+
+    @Volatile
+    private var primaryDailyQuotaExhausted = false
+
+    @Volatile
+    private var secondaryDailyQuotaExhausted = false
+
     suspend fun translateBatch(
         batch: List<ApkStringEntry>,
         appContextLabel: String
@@ -191,19 +205,40 @@ class GeminiApkTranslator {
             TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
     }
 
+    private fun isDailyQuotaExhausted(e: Exception): Boolean {
+        val message = e.message.orEmpty().lowercase()
+        return ("per day" in message || "limit: 20" in message || "free_tier_requests" in message) ||
+            (e is QuotaExceededException && "quota" in message && "day" in message)
+    }
+
     private suspend fun <T> runWithFallbackAndRetry(
         block: suspend (GenerativeModel) -> T
     ): T {
-        val attempts = listOf(
-            Triple(primaryModel, PRIMARY_TIMEOUT_MS, 0L),
-            Triple(fallbackModel, FALLBACK_TIMEOUT_MS, 1_200L),
-            Triple(fallbackModel, FALLBACK_TIMEOUT_MS, 3_500L),
-            Triple(primaryModel, PRIMARY_TIMEOUT_MS, 6_000L)
-        )
+        val attemptPlan = buildList {
+            if (!primaryDailyQuotaExhausted) {
+                add(Triple("primary", primaryModel, PRIMARY_TIMEOUT_MS) to 0L)
+                add(Triple("fallback", fallbackModel, FALLBACK_TIMEOUT_MS) to 1_000L)
+                if (!secondaryDailyQuotaExhausted) {
+                    add(Triple("secondary", secondaryModel, PRIMARY_TIMEOUT_MS) to 2_500L)
+                }
+                add(Triple("fallback", fallbackModel, FALLBACK_TIMEOUT_MS) to 5_000L)
+            } else {
+                add(Triple("fallback", fallbackModel, PRIMARY_TIMEOUT_MS) to 0L)
+                if (!secondaryDailyQuotaExhausted) {
+                    add(Triple("secondary", secondaryModel, PRIMARY_TIMEOUT_MS) to 1_200L)
+                }
+                add(Triple("fallback", fallbackModel, FALLBACK_TIMEOUT_MS) to 3_500L)
+                add(Triple("fallback", fallbackModel, FALLBACK_TIMEOUT_MS) to 6_000L)
+            }
+        }
 
         var lastException: Exception? = null
-        for ((index, attempt) in attempts.withIndex()) {
-            val (model, timeoutMs, backoffMs) = attempt
+        for ((index, entry) in attemptPlan.withIndex()) {
+            val (modelInfo, backoffMs) = entry
+            val (modelTag, model, timeoutMs) = modelInfo
+            if (modelTag == "primary" && primaryDailyQuotaExhausted) continue
+            if (modelTag == "secondary" && secondaryDailyQuotaExhausted) continue
+
             if (backoffMs > 0L) {
                 currentCoroutineContext().ensureActive()
                 delay(backoffMs)
@@ -213,15 +248,23 @@ class GeminiApkTranslator {
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 lastException = e
-                Log.w(TAG, "Attempt ${index + 1} timed out after ${timeoutMs}ms", e)
+                Log.w(TAG, "Attempt ${index + 1} ($modelTag) timed out after ${timeoutMs}ms", e)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (!isTransientAiFailure(e)) {
                     throw e
                 }
+                if (isDailyQuotaExhausted(e)) {
+                    when (modelTag) {
+                        "primary" -> primaryDailyQuotaExhausted = true
+                        "secondary" -> secondaryDailyQuotaExhausted = true
+                    }
+                    Log.w(TAG, "Daily free-tier quota exhausted on $modelTag; switching permanently for session", e)
+                } else {
+                    Log.w(TAG, "Attempt ${index + 1} ($modelTag) hit transient overload/error: ${e.message}", e)
+                }
                 lastException = e
-                Log.w(TAG, "Attempt ${index + 1} hit transient overload/error: ${e.message}", e)
             }
         }
         throw lastException ?: IllegalStateException("Serviciul AI este temporar supraîncărcat.")

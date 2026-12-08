@@ -97,8 +97,8 @@ object ApkTranslationCoordinator {
     }
 
     private fun estimateInitialDurationMs(count: Int): Long {
-        val batches = ((count + 24) / 25).coerceAtLeast(1)
-        return batches * 3_500L
+        val batches = ((count + 44) / 45).coerceAtLeast(1)
+        return batches * 4_500L
     }
 }
 
@@ -108,7 +108,7 @@ class ApkTranslationService : Service() {
         private const val TAG = "ApkTranslationService"
         private const val CHANNEL_ID = "apk_translation_channel"
         private const val NOTIFICATION_ID = 1042
-        private const val BATCH_SIZE = 25
+        private const val BATCH_SIZE = 45
 
         const val ACTION_START = "com.example.action.START_TRANSLATION"
         const val ACTION_STOP = "com.example.action.STOP_TRANSLATION"

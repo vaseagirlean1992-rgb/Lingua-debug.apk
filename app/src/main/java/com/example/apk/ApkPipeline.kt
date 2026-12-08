@@ -85,7 +85,10 @@ object ApkPipeline {
             } ?: ByteArray(0)
 
             val manifestSummary = BinaryXmlParser.parseManifest(manifestBytes, parsedArsc)
-            val entries = ArscBinaryCodec.extractTranslatableStrings(parsedArsc)
+            val entries = ArscBinaryCodec.extractTranslatableStrings(
+                parsed = parsedArsc,
+                excludedResIds = manifestSummary.nonUiReferencedResIds
+            )
 
             val metadata = ApkMetadata(
                 fileName = displayName,
@@ -141,8 +144,9 @@ object ApkPipeline {
         val signedOutputFile = File(exportsDir, outputFileName)
         if (signedOutputFile.exists()) signedOutputFile.delete()
 
+        val targetMinSdk = (session.metadata.minSdk.toIntOrNull() ?: 21).coerceIn(1, 36)
         repackageApkWithNewArsc(session.sourceApkFile, unsignedFile, rebuiltArsc)
-        signApkFile(context, unsignedFile, signedOutputFile)
+        signApkFile(context, unsignedFile, signedOutputFile, targetMinSdk)
         unsignedFile.delete()
 
         val sha256 = computeSha256(signedOutputFile)
@@ -192,7 +196,8 @@ object ApkPipeline {
                     val rawBytes = zip.getInputStream(srcEntry).use { it.readBytes() }
                     val nameLen = name.toByteArray(StandardCharsets.UTF_8).size
                     val dataStart = currentOffset + 30L + nameLen
-                    val pad = ((4 - (dataStart % 4)) % 4).toInt()
+                    val alignBytes = if (name.endsWith(".so")) 16384L else 4L
+                    val pad = ((alignBytes - (dataStart % alignBytes)) % alignBytes).toInt()
                     val newEntry = ZipEntry(name).apply {
                         method = ZipEntry.STORED
                         size = rawBytes.size.toLong()
@@ -240,7 +245,12 @@ object ApkPipeline {
             upper.endsWith(".EC")
     }
 
-    private fun signApkFile(context: Context, inputUnsigned: File, outputSigned: File) {
+    private fun signApkFile(
+        context: Context,
+        inputUnsigned: File,
+        outputSigned: File,
+        minSdkVersion: Int = 24
+    ) {
         val ks = KeyStore.getInstance("PKCS12")
         context.assets.open(SIGNER_ASSET).use { stream ->
             ks.load(stream, SIGNER_PASS.toCharArray())
@@ -260,7 +270,7 @@ object ApkPipeline {
             .setV1SigningEnabled(true)
             .setV2SigningEnabled(true)
             .setV3SigningEnabled(true)
-            .setMinSdkVersion(24)
+            .setMinSdkVersion(minSdkVersion)
             .build()
             .sign()
     }

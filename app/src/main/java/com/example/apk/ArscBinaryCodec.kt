@@ -119,16 +119,26 @@ object ArscBinaryCodec {
         )
     }
 
-    fun extractTranslatableStrings(parsed: ParsedArsc): List<ApkStringEntry> {
+    fun extractTranslatableStrings(
+        parsed: ParsedArsc,
+        excludedResIds: Set<Int> = emptySet()
+    ): List<ApkStringEntry> {
         val entries = ArrayList<ApkStringEntry>()
         val seenIndices = HashSet<Int>()
+        val styleTagIndices = parsed.globalPool.styles
+            .asSequence()
+            .flatten()
+            .map { it.nameIndex }
+            .toHashSet()
 
         if (parsed.resourceRefs.isNotEmpty()) {
             for ((poolIndex, ref) in parsed.resourceRefs) {
                 if (poolIndex !in parsed.globalPool.strings.indices) continue
+                if (poolIndex in styleTagIndices) continue
+                if (ref.resourceId in excludedResIds) continue
                 if (!seenIndices.add(poolIndex)) continue
                 val text = parsed.globalPool.strings[poolIndex]
-                if (!isTranslatableCandidate(text, ref.typeName, ref.localeTag)) continue
+                if (!isTranslatableCandidate(text, ref.keyName, ref.typeName, ref.localeTag)) continue
                 entries.add(
                     ApkStringEntry(
                         poolIndex = poolIndex,
@@ -145,12 +155,14 @@ object ArscBinaryCodec {
         // Fallback if package chunks were sparse/obfuscated and yielded nothing
         if (entries.isEmpty()) {
             parsed.globalPool.strings.forEachIndexed { idx, text ->
-                if (isTranslatableCandidate(text, "string", "default")) {
+                if (idx in styleTagIndices) return@forEachIndexed
+                val key = "str_$idx"
+                if (isTranslatableCandidate(text, key, "string", "default")) {
                     entries.add(
                         ApkStringEntry(
                             poolIndex = idx,
                             resourceId = 0x7F000000 or idx,
-                            keyName = "str_$idx",
+                            keyName = key,
                             typeName = "string",
                             localeTag = "default",
                             originalText = text
@@ -466,14 +478,19 @@ object ArscBinaryCodec {
         if (styleCount > 0 && stylesStart > 0) {
             val styleOffsetsBase = offsetsBase + stringCount * 4
             val styleDataBase = poolOffset + stylesStart
+            val poolEnd = poolOffset + chunkSize
             for (i in 0 until styleCount) {
                 val relOff = buf.getInt(styleOffsetsBase + i * 4)
+                if (relOff < 0) {
+                    styles.add(emptyList())
+                    continue
+                }
                 var pos = styleDataBase + relOff
                 val spans = ArrayList<StyleSpan>()
-                while (pos + 4 <= poolOffset + chunkSize) {
+                while (pos + 4 <= poolEnd) {
                     val nameIdx = buf.getInt(pos)
                     if (nameIdx == -1) break
-                    if (pos + 12 > poolOffset + chunkSize) break
+                    if (pos + 12 > poolEnd) break
                     val firstChar = buf.getInt(pos + 4)
                     val lastChar = buf.getInt(pos + 8)
                     spans.add(StyleSpan(nameIdx, firstChar, lastChar))
@@ -535,7 +552,7 @@ object ArscBinaryCodec {
                 val strLen = finalStrings.getOrNull(i)?.length ?: 0
                 val spans = pool.styles.getOrNull(i).orEmpty()
                 for (span in spans) {
-                    if (strLen > 0) {
+                    if (strLen > 0 && span.nameIndex in finalStrings.indices) {
                         val first = span.firstChar.coerceIn(0, strLen - 1)
                         val last = span.lastChar.coerceIn(first, strLen - 1)
                         writeIntLE(styleDataOut, span.nameIndex)
@@ -546,6 +563,9 @@ object ArscBinaryCodec {
                 // End-of-spans marker 0xFFFFFFFF
                 writeIntLE(styleDataOut, -1)
             }
+            // AOSP ResStringPool requires two trailing END (-1) sentinels at the end of the style pool.
+            writeIntLE(styleDataOut, -1)
+            writeIntLE(styleDataOut, -1)
             while (styleDataOut.size() % 4 != 0) {
                 styleDataOut.write(0)
             }
@@ -623,8 +643,36 @@ object ArscBinaryCodec {
         out.write((value ushr 24) and 0xFF)
     }
 
+    private val NON_TRANSLATABLE_KEYS = setOf(
+        "firebase_database_url",
+        "gcm_defaultSenderId",
+        "google_api_key",
+        "google_app_id",
+        "google_crash_reporting_api_key",
+        "google_storage_bucket",
+        "project_id",
+        "default_web_client_id",
+        "recaptcha_site_key",
+        "androidx_startup",
+        "character_counter_pattern",
+        "path_password_eye",
+        "path_password_eye_mask_strike_through",
+        "path_password_eye_mask_visible",
+        "path_password_strike_through",
+        "path_password_toggle",
+        "bottom_sheet_behavior",
+        "appbar_scrolling_view_behavior",
+        "fab_transformation_scrim_behavior",
+        "fab_transformation_sheet_behavior",
+        "hide_bottom_view_on_scroll_behavior",
+        "password_toggle_content_description"
+    )
+
+    private val FORMAT_TOKEN_REGEX = Regex("%(?:\\d+\\$)?[-+# 0,(]*(?:\\d+)?(?:\\.\\d+)?[a-zA-Z%]|\\{\\d+\\}|\\\\[nt]")
+
     private fun isTranslatableCandidate(
         text: String,
+        keyName: String,
         typeName: String,
         localeTag: String
     ): Boolean {
@@ -632,8 +680,9 @@ object ArscBinaryCodec {
         if (trimmed.isEmpty()) return false
         if (localeTag != "default" && !localeTag.startsWith("en")) return false
         if (typeName !in setOf("string", "plurals", "array")) return false
+        if (keyName in NON_TRANSLATABLE_KEYS || keyName.startsWith("m3_sys_motion_")) return false
 
-        // Skip file paths, package identifiers, URLs, and pure numbers/punctuation
+        // Skip file paths, package identifiers, URLs, MIME types, and pure numbers/punctuation
         if (trimmed.startsWith("res/") || trimmed.startsWith("assets/") ||
             trimmed.startsWith("META-INF/") || trimmed.startsWith("classes")
         ) return false
@@ -643,11 +692,13 @@ object ArscBinaryCodec {
         if (trimmed.endsWith(".xml") || trimmed.endsWith(".png") ||
             trimmed.endsWith(".webp") || trimmed.endsWith(".ttf") || trimmed.endsWith(".so")
         ) return false
-        if (trimmed.matches(Regex("^[\\d\\s.,:/+\\-*=%$@#!?()\\[\\]{}_]+$"))) return false
-        // Skip strings that have no Latin letters at all (already non-English or symbols)
-        if (!trimmed.any { it in 'a'..'z' || it in 'A'..'Z' }) return false
-        // Skip likely class names like androidx.core.app.CoreComponentFactory
-        if (!trimmed.contains(' ') && trimmed.count { it == '.' } >= 2) return false
+        if (trimmed.matches(Regex("^(application|video|audio|image|text)/[a-zA-Z0-9.+_-]+$"))) return false
+        if (!trimmed.contains(' ') && trimmed.contains('.') && trimmed.matches(Regex("^[a-zA-Z0-9_.]+$"))) return false
+
+        // Ensure there are actual words beyond format placeholders like %1$d/%2$d
+        val withoutTokens = FORMAT_TOKEN_REGEX.replace(trimmed, " ")
+        val latinLetterCount = withoutTokens.count { it in 'a'..'z' || it in 'A'..'Z' }
+        if (latinLetterCount < 2) return false
 
         return true
     }
