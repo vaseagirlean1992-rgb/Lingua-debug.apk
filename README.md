@@ -1,11 +1,19 @@
-<div align="center">
+# APK Lingua
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Aplicație Android (Kotlin + Jetpack Compose) pentru traducerea resurselor din fișiere APK din engleză în rusă și reconstruirea unui pachet APK semnat.
 
-  <h1>Built with AI Studio</h2>
+## Construire automată APK și descărcare directă (GitHub Actions & Releases)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+Proiectul include fluxul de lucru `.github/workflows/build-debug-apk.yml`, care rulează automat la fiecare `push` pe `main`/`master`, la tag-uri `v*` sau manual din fila **Actions** (`workflow_dispatch`):
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+1. Decodifică `debug.keystore.base64` în `debug.keystore` pentru semnarea de depanare.
+2. Rulează testele unitare (`./gradlew :app:testDebugUnitTest`).
+3. Construiește APK-ul de depanare (`./gradlew :app:assembleDebug`).
+4. Încarcă `APK-Lingua-debug.apk` ca artifact în **GitHub Actions** și îl publică în **GitHub Releases** (`latest-debug` sau tag-ul selectat) pentru descărcare directă.
 
-</div>
+### Link direct către cel mai recent APK
+După prima rulare reușită pe GitHub, fișierul poate fi descărcat direct din secțiunea **Releases** a depozitului sau de la adresa:
+
+```text
+https://github.com/<UTILIZATOR>/<REPO>/releases/latest/download/APK-Lingua-debug.apk
+```

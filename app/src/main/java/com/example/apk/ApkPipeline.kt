@@ -1,0 +1,346 @@
+package com.example.apk
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.android.apksig.ApkSigner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+data class LoadedApkSession(
+    val sourceApkFile: File,
+    val originalArscBytes: ByteArray,
+    val metadata: ApkMetadata,
+    val strings: List<ApkStringEntry>
+)
+
+object ApkPipeline {
+
+    private const val WORKSPACE_DIR = "apk_workspace"
+    private const val EXPORTS_DIR = "exports"
+    private const val SIGNER_ASSET = "apk_lingua_signer.p12"
+    private const val SIGNER_PASS = "apklingua2026"
+    private const val SIGNER_ALIAS = "apklingua"
+    private const val HISTORY_FILE = "translation_history.json"
+
+    suspend fun inspectApkFromUri(context: Context, uri: Uri): LoadedApkSession =
+        withContext(Dispatchers.IO) {
+            val workspace = File(context.cacheDir, WORKSPACE_DIR).apply { mkdirs() }
+            val displayName = queryDisplayName(context, uri) ?: "imported_app.apk"
+            val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val localFile = File(workspace, "source_${System.currentTimeMillis()}_$safeName")
+
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(localFile).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            } ?: error("Nu s-a putut deschide fișierul APK selectat.")
+
+            inspectApkFile(localFile, displayName, isSample = false)
+        }
+
+    suspend fun createAndInspectSampleApk(context: Context): LoadedApkSession =
+        withContext(Dispatchers.IO) {
+            val workspace = File(context.cacheDir, WORKSPACE_DIR).apply { mkdirs() }
+            val sampleUnsigned = File(workspace, "sample_unsigned.apk")
+            val sampleSigned = File(workspace, "QuickNotesPro_demo.apk")
+            SampleApkGenerator.generateSampleApk(sampleUnsigned)
+            signApkFile(context, sampleUnsigned, sampleSigned)
+            sampleUnsigned.delete()
+            inspectApkFile(sampleSigned, "QuickNotesPro_demo.apk", isSample = true)
+        }
+
+    fun inspectApkFile(
+        apkFile: File,
+        displayName: String,
+        isSample: Boolean
+    ): LoadedApkSession {
+        require(apkFile.exists() && apkFile.length() > 0L) { "Fișierul APK este gol sau inexistent." }
+
+        ZipFile(apkFile).use { zip ->
+            val arscEntry = zip.getEntry("resources.arsc")
+                ?: error("Acest APK nu conține resources.arsc.")
+            val arscBytes = zip.getInputStream(arscEntry).use { it.readBytes() }
+            val parsedArsc = ArscBinaryCodec.parse(arscBytes)
+
+            val manifestEntry = zip.getEntry("AndroidManifest.xml")
+            val manifestBytes = manifestEntry?.let { entry ->
+                zip.getInputStream(entry).use { it.readBytes() }
+            } ?: ByteArray(0)
+
+            val manifestSummary = BinaryXmlParser.parseManifest(manifestBytes, parsedArsc)
+            val entries = ArscBinaryCodec.extractTranslatableStrings(parsedArsc)
+
+            val metadata = ApkMetadata(
+                fileName = displayName,
+                fileSizeBytes = apkFile.length(),
+                packageName = manifestSummary.packageName,
+                appLabel = manifestSummary.appLabel,
+                versionName = manifestSummary.versionName,
+                versionCode = manifestSummary.versionCode,
+                minSdk = manifestSummary.minSdk,
+                targetSdk = manifestSummary.targetSdk,
+                totalPoolStrings = parsedArsc.globalPool.stringCount,
+                translatableCount = entries.size,
+                existingLocales = parsedArsc.locales,
+                isSampleApk = isSample
+            )
+
+            return LoadedApkSession(
+                sourceApkFile = apkFile,
+                originalArscBytes = arscBytes,
+                metadata = metadata,
+                strings = entries
+            )
+        }
+    }
+
+    suspend fun buildAndSignTranslatedApk(
+        context: Context,
+        session: LoadedApkSession,
+        entries: List<ApkStringEntry>
+    ): BuiltApkInfo = withContext(Dispatchers.IO) {
+        val replacements = LinkedHashMap<Int, String>()
+        for (entry in entries) {
+            val ru = entry.translatedText?.trim()
+            if (!ru.isNullOrEmpty() && entry.isSelectedForTranslation) {
+                replacements[entry.poolIndex] = ru
+            }
+        }
+        require(replacements.isNotEmpty()) {
+            "Nu există șiruri traduse în rusă pentru a reconstrui APK-ul."
+        }
+
+        val rebuiltArsc = ArscBinaryCodec.rewriteArsc(session.originalArscBytes, replacements)
+
+        val workspace = File(context.cacheDir, WORKSPACE_DIR).apply { mkdirs() }
+        val exportsDir = File(context.cacheDir, EXPORTS_DIR).apply { mkdirs() }
+        val unsignedFile = File(workspace, "rebuilt_unsigned_${System.currentTimeMillis()}.apk")
+
+        val baseName = session.metadata.fileName
+            .removeSuffix(".apk")
+            .removeSuffix(".APK")
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val outputFileName = "${baseName}_RU.apk"
+        val signedOutputFile = File(exportsDir, outputFileName)
+        if (signedOutputFile.exists()) signedOutputFile.delete()
+
+        repackageApkWithNewArsc(session.sourceApkFile, unsignedFile, rebuiltArsc)
+        signApkFile(context, unsignedFile, signedOutputFile)
+        unsignedFile.delete()
+
+        val sha256 = computeSha256(signedOutputFile)
+
+        BuiltApkInfo(
+            outputFilePath = signedOutputFile.absolutePath,
+            outputFileName = outputFileName,
+            fileSizeBytes = signedOutputFile.length(),
+            translatedCount = replacements.size,
+            sha256Hex = sha256,
+            signatureSchemes = "APK v1 + v2 + v3"
+        )
+    }
+
+    private fun repackageApkWithNewArsc(
+        sourceApk: File,
+        destUnsignedApk: File,
+        newArscBytes: ByteArray
+    ) {
+        var currentOffset = 0L
+        ZipFile(sourceApk).use { zip ->
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(destUnsignedApk))).use { zos ->
+                // Write resources.arsc first as STORED and 4-byte aligned
+                val arscName = "resources.arsc"
+                val arscDataStart = currentOffset + 30L + arscName.toByteArray(StandardCharsets.UTF_8).size
+                val arscPad = ((4 - (arscDataStart % 4)) % 4).toInt()
+                val arscEntry = ZipEntry(arscName).apply {
+                    method = ZipEntry.STORED
+                    size = newArscBytes.size.toLong()
+                    compressedSize = newArscBytes.size.toLong()
+                    crc = CRC32().apply { update(newArscBytes) }.value
+                    if (arscPad > 0) extra = ByteArray(arscPad)
+                }
+                zos.putNextEntry(arscEntry)
+                zos.write(newArscBytes)
+                zos.closeEntry()
+                currentOffset += 30L + arscName.toByteArray(StandardCharsets.UTF_8).size + arscPad + newArscBytes.size
+
+                val allEntries = zip.entries().toList().filter { entry ->
+                    entry.name != "resources.arsc" && !isOldSignatureEntry(entry.name)
+                }
+                val storedEntries = allEntries.filter { !it.isDirectory && it.method == ZipEntry.STORED }
+                val otherEntries = allEntries.filter { it.isDirectory || it.method != ZipEntry.STORED }
+
+                for (srcEntry in storedEntries) {
+                    val name = srcEntry.name
+                    val rawBytes = zip.getInputStream(srcEntry).use { it.readBytes() }
+                    val nameLen = name.toByteArray(StandardCharsets.UTF_8).size
+                    val dataStart = currentOffset + 30L + nameLen
+                    val pad = ((4 - (dataStart % 4)) % 4).toInt()
+                    val newEntry = ZipEntry(name).apply {
+                        method = ZipEntry.STORED
+                        size = rawBytes.size.toLong()
+                        compressedSize = rawBytes.size.toLong()
+                        crc = CRC32().apply { update(rawBytes) }.value
+                        if (pad > 0) extra = ByteArray(pad)
+                    }
+                    zos.putNextEntry(newEntry)
+                    zos.write(rawBytes)
+                    zos.closeEntry()
+                    currentOffset += 30L + nameLen + pad + rawBytes.size
+                }
+
+                val buffer = ByteArray(64 * 1024)
+                for (srcEntry in otherEntries) {
+                    val name = srcEntry.name
+                    if (srcEntry.isDirectory) {
+                        zos.putNextEntry(ZipEntry(name))
+                        zos.closeEntry()
+                        continue
+                    }
+                    val newEntry = ZipEntry(name).apply {
+                        method = ZipEntry.DEFLATED
+                    }
+                    zos.putNextEntry(newEntry)
+                    BufferedInputStream(zip.getInputStream(srcEntry)).use { input ->
+                        var read: Int
+                        while (input.read(buffer).also { read = it } != -1) {
+                            zos.write(buffer, 0, read)
+                        }
+                    }
+                    zos.closeEntry()
+                }
+            }
+        }
+    }
+
+    private fun isOldSignatureEntry(name: String): Boolean {
+        if (!name.startsWith("META-INF/")) return false
+        val upper = name.uppercase()
+        return upper == "META-INF/MANIFEST.MF" ||
+            upper.endsWith(".SF") ||
+            upper.endsWith(".RSA") ||
+            upper.endsWith(".DSA") ||
+            upper.endsWith(".EC")
+    }
+
+    private fun signApkFile(context: Context, inputUnsigned: File, outputSigned: File) {
+        val ks = KeyStore.getInstance("PKCS12")
+        context.assets.open(SIGNER_ASSET).use { stream ->
+            ks.load(stream, SIGNER_PASS.toCharArray())
+        }
+        val privateKey = ks.getKey(SIGNER_ALIAS, SIGNER_PASS.toCharArray()) as PrivateKey
+        val certChain = ks.getCertificateChain(SIGNER_ALIAS).map { it as X509Certificate }
+
+        val signerConfig = ApkSigner.SignerConfig.Builder(
+            SIGNER_ALIAS,
+            privateKey,
+            certChain
+        ).build()
+
+        ApkSigner.Builder(listOf(signerConfig))
+            .setInputApk(inputUnsigned)
+            .setOutputApk(outputSigned)
+            .setV1SigningEnabled(true)
+            .setV2SigningEnabled(true)
+            .setV3SigningEnabled(true)
+            .setMinSdkVersion(24)
+            .build()
+            .sign()
+    }
+
+    suspend fun copyFileToUri(context: Context, sourceFile: File, targetUri: Uri) =
+        withContext(Dispatchers.IO) {
+            context.contentResolver.openOutputStream(targetUri)?.use { output ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            } ?: error("Nu s-a putut scrie fișierul APK la destinație.")
+        }
+
+    fun loadHistory(context: Context): List<TranslationProjectHistoryItem> {
+        val file = File(context.filesDir, HISTORY_FILE)
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(file.readText())
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                TranslationProjectHistoryItem(
+                    id = obj.getString("id"),
+                    fileName = obj.getString("fileName"),
+                    packageName = obj.getString("packageName"),
+                    appLabel = obj.getString("appLabel"),
+                    totalStrings = obj.getInt("totalStrings"),
+                    translatedStrings = obj.getInt("translatedStrings"),
+                    timestampMillis = obj.getLong("timestampMillis"),
+                    outputFileName = obj.optString("outputFileName").takeIf { it.isNotBlank() }
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun appendHistory(context: Context, item: TranslationProjectHistoryItem) {
+        val existing = loadHistory(context).filterNot { it.id == item.id }
+        val updated = (listOf(item) + existing).take(20)
+        val arr = JSONArray()
+        for (entry in updated) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", entry.id)
+                    put("fileName", entry.fileName)
+                    put("packageName", entry.packageName)
+                    put("appLabel", entry.appLabel)
+                    put("totalStrings", entry.totalStrings)
+                    put("translatedStrings", entry.translatedStrings)
+                    put("timestampMillis", entry.timestampMillis)
+                    put("outputFileName", entry.outputFileName ?: "")
+                }
+            )
+        }
+        File(context.filesDir, HISTORY_FILE).writeText(arr.toString())
+    }
+
+    fun clearHistory(context: Context) {
+        File(context.filesDir, HISTORY_FILE).delete()
+    }
+
+    private fun computeSha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { fis ->
+            val buf = ByteArray(32 * 1024)
+            var read: Int
+            while (fis.read(buf).also { read = it } != -1) {
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? {
+        if (uri.scheme == "content") {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) {
+                    return cursor.getString(idx)
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+}

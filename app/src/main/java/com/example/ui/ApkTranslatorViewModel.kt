@@ -1,0 +1,423 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.GeminiApkTranslator
+import com.example.apk.ApkMetadata
+import com.example.apk.ApkPipeline
+import com.example.apk.ApkStringEntry
+import com.example.apk.BuiltApkInfo
+import com.example.apk.LoadedApkSession
+import com.example.apk.TranslationProjectHistoryItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+
+enum class StudioTab {
+    STUDIO,
+    STRINGS,
+    EXPORT,
+    HISTORY
+}
+
+enum class StringFilter {
+    ALL,
+    PENDING,
+    TRANSLATED,
+    EDITED
+}
+
+data class ApkStudioUiState(
+    val activeTab: StudioTab = StudioTab.STUDIO,
+    val isLoadingApk: Boolean = false,
+    val metadata: ApkMetadata? = null,
+    val strings: List<ApkStringEntry> = emptyList(),
+    val isTranslating: Boolean = false,
+    val translatedBatchProgress: Int = 0,
+    val totalBatchTarget: Int = 0,
+    val isBuildingApk: Boolean = false,
+    val builtApkInfo: BuiltApkInfo? = null,
+    val searchQuery: String = "",
+    val filterMode: StringFilter = StringFilter.ALL,
+    val editingEntry: ApkStringEntry? = null,
+    val translatingSinglePoolIndex: Int? = null,
+    val errorMessage: String? = null,
+    val statusMessage: String? = null,
+    val history: List<TranslationProjectHistoryItem> = emptyList()
+) {
+    val translatedCount: Int
+        get() = strings.count { it.isTranslated }
+
+    val selectedCount: Int
+        get() = strings.count { it.isSelectedForTranslation }
+
+    val warningCount: Int
+        get() = strings.count { it.isSelectedForTranslation && it.hasPlaceholderWarning }
+
+    val filteredStrings: List<ApkStringEntry>
+        get() {
+            val q = searchQuery.trim().lowercase()
+            return strings.filter { entry ->
+                val matchesFilter = when (filterMode) {
+                    StringFilter.ALL -> true
+                    StringFilter.PENDING -> !entry.isTranslated
+                    StringFilter.TRANSLATED -> entry.isTranslated
+                    StringFilter.EDITED -> entry.isEditedManually
+                }
+                val matchesQuery = if (q.isEmpty()) true else {
+                    entry.keyName.lowercase().contains(q) ||
+                        entry.originalText.lowercase().contains(q) ||
+                        entry.translatedText?.lowercase()?.contains(q) == true
+                }
+                matchesFilter && matchesQuery
+            }
+        }
+}
+
+class ApkTranslatorViewModel(application: Application) : AndroidViewModel(application) {
+
+    companion object {
+        private const val TAG = "ApkTranslatorVM"
+        private const val BATCH_SIZE = 20
+    }
+
+    private val translator = GeminiApkTranslator()
+    private var currentSession: LoadedApkSession? = null
+    private var translationJob: Job? = null
+
+    private val _uiState = MutableStateFlow(
+        ApkStudioUiState(history = ApkPipeline.loadHistory(application))
+    )
+    val uiState: StateFlow<ApkStudioUiState> = _uiState.asStateFlow()
+
+    fun setActiveTab(tab: StudioTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun setSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun setFilterMode(filter: StringFilter) {
+        _uiState.update { it.copy(filterMode = filter) }
+    }
+
+    fun openEditor(entry: ApkStringEntry?) {
+        _uiState.update { it.copy(editingEntry = entry) }
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun clearStatus() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun importApkUri(uri: Uri) {
+        translationJob?.cancel()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingApk = true,
+                    errorMessage = null,
+                    statusMessage = null,
+                    builtApkInfo = null
+                )
+            }
+            try {
+                val session = ApkPipeline.inspectApkFromUri(getApplication(), uri)
+                currentSession = session
+                _uiState.update {
+                    it.copy(
+                        isLoadingApk = false,
+                        metadata = session.metadata,
+                        strings = session.strings,
+                        statusMessage = "APK încărcat: ${session.strings.size} șiruri pregătite pentru traducere."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to inspect APK from URI", e)
+                _uiState.update {
+                    it.copy(
+                        isLoadingApk = false,
+                        errorMessage = e.localizedMessage ?: "Nu s-a putut analiza fișierul APK."
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadSampleApk() {
+        translationJob?.cancel()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingApk = true,
+                    errorMessage = null,
+                    statusMessage = null,
+                    builtApkInfo = null
+                )
+            }
+            try {
+                val session = ApkPipeline.createAndInspectSampleApk(getApplication())
+                currentSession = session
+                _uiState.update {
+                    it.copy(
+                        isLoadingApk = false,
+                        metadata = session.metadata,
+                        strings = session.strings,
+                        statusMessage = "APK demonstrativ încărcat (${session.strings.size} șiruri)."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to load sample APK", e)
+                _uiState.update {
+                    it.copy(
+                        isLoadingApk = false,
+                        errorMessage = e.localizedMessage ?: "Eroare la generarea APK-ului demonstrativ."
+                    )
+                }
+            }
+        }
+    }
+
+    fun startBatchTranslation() {
+        val state = _uiState.value
+        if (state.isTranslating) return
+        val pending = state.strings.filter { it.isSelectedForTranslation && !it.isTranslated }
+        if (pending.isEmpty()) {
+            _uiState.update { it.copy(statusMessage = "Toate șirurile selectate sunt deja traduse.") }
+            return
+        }
+
+        val appContextLabel = state.metadata?.appLabel ?: "Android App"
+        translationJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTranslating = true,
+                    translatedBatchProgress = 0,
+                    totalBatchTarget = pending.size,
+                    errorMessage = null,
+                    builtApkInfo = null
+                )
+            }
+            var completed = 0
+            try {
+                val batches = pending.chunked(BATCH_SIZE)
+                for (batch in batches) {
+                    val translatedMap = translator.translateBatch(batch, appContextLabel)
+                    completed += batch.size
+                    _uiState.update { current ->
+                        val updatedList = current.strings.map { entry ->
+                            val ru = translatedMap[entry.poolIndex]
+                            if (ru != null) {
+                                entry.copy(translatedText = ru)
+                            } else {
+                                entry
+                            }
+                        }
+                        current.copy(
+                            strings = updatedList,
+                            translatedBatchProgress = completed
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        isTranslating = false,
+                        statusMessage = "Traducere finalizată pentru $completed șiruri în limba rusă."
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Batch translation timed out", e)
+                _uiState.update {
+                    it.copy(
+                        isTranslating = false,
+                        errorMessage = "Traducerea a expirat (timeout). Poți relua traducerea pentru șirurile rămase."
+                    )
+                }
+            } catch (e: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isTranslating = false,
+                        statusMessage = "Traducerea a fost oprită."
+                    )
+                }
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch translation failed", e)
+                _uiState.update {
+                    it.copy(
+                        isTranslating = false,
+                        errorMessage = e.localizedMessage ?: "Traducerea AI a eșuat."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelTranslation() {
+        translationJob?.cancel()
+        _uiState.update { it.copy(isTranslating = false) }
+    }
+
+    fun translateSingleEntry(poolIndex: Int) {
+        val entry = _uiState.value.strings.find { it.poolIndex == poolIndex } ?: return
+        val appContextLabel = _uiState.value.metadata?.appLabel ?: "Android App"
+        viewModelScope.launch {
+            _uiState.update { it.copy(translatingSinglePoolIndex = poolIndex, errorMessage = null) }
+            try {
+                val result = translator.translateBatch(listOf(entry), appContextLabel)
+                val ru = result[poolIndex]
+                _uiState.update { current ->
+                    val updatedList = current.strings.map {
+                        if (it.poolIndex == poolIndex && ru != null) {
+                            it.copy(translatedText = ru, isEditedManually = false)
+                        } else it
+                    }
+                    val updatedEditing = updatedList.find { it.poolIndex == poolIndex }
+                    current.copy(
+                        strings = updatedList,
+                        editingEntry = if (current.editingEntry?.poolIndex == poolIndex) updatedEditing else current.editingEntry,
+                        translatingSinglePoolIndex = null,
+                        builtApkInfo = null
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Single translation timed out", e)
+                _uiState.update {
+                    it.copy(
+                        translatingSinglePoolIndex = null,
+                        errorMessage = "Traducerea șirului a expirat. Încearcă din nou."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Single translation failed", e)
+                _uiState.update {
+                    it.copy(
+                        translatingSinglePoolIndex = null,
+                        errorMessage = e.localizedMessage ?: "Nu s-a putut traduce șirul."
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateManualTranslation(poolIndex: Int, newRussianText: String) {
+        _uiState.update { current ->
+            val updated = current.strings.map { entry ->
+                if (entry.poolIndex == poolIndex) {
+                    entry.copy(
+                        translatedText = newRussianText.ifBlank { null },
+                        isEditedManually = newRussianText.isNotBlank()
+                    )
+                } else entry
+            }
+            current.copy(
+                strings = updated,
+                editingEntry = null,
+                builtApkInfo = null
+            )
+        }
+    }
+
+    fun toggleEntrySelection(poolIndex: Int) {
+        _uiState.update { current ->
+            current.copy(
+                strings = current.strings.map {
+                    if (it.poolIndex == poolIndex) it.copy(isSelectedForTranslation = !it.isSelectedForTranslation)
+                    else it
+                },
+                builtApkInfo = null
+            )
+        }
+    }
+
+    fun selectAllEntries(selected: Boolean) {
+        _uiState.update { current ->
+            current.copy(
+                strings = current.strings.map { it.copy(isSelectedForTranslation = selected) },
+                builtApkInfo = null
+            )
+        }
+    }
+
+    fun buildAndSignApk() {
+        val session = currentSession ?: return
+        val entries = _uiState.value.strings
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBuildingApk = true, errorMessage = null, statusMessage = null) }
+            try {
+                val built = ApkPipeline.buildAndSignTranslatedApk(getApplication(), session, entries)
+                val historyItem = TranslationProjectHistoryItem(
+                    id = UUID.randomUUID().toString(),
+                    fileName = session.metadata.fileName,
+                    packageName = session.metadata.packageName,
+                    appLabel = session.metadata.appLabel,
+                    totalStrings = entries.size,
+                    translatedStrings = built.translatedCount,
+                    timestampMillis = System.currentTimeMillis(),
+                    outputFileName = built.outputFileName
+                )
+                ApkPipeline.appendHistory(getApplication(), historyItem)
+                _uiState.update {
+                    it.copy(
+                        isBuildingApk = false,
+                        builtApkInfo = built,
+                        history = ApkPipeline.loadHistory(getApplication()),
+                        statusMessage = "APK reconstruit și semnat cu succes (${built.signatureSchemes})."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to rebuild/sign APK", e)
+                _uiState.update {
+                    it.copy(
+                        isBuildingApk = false,
+                        errorMessage = e.localizedMessage ?: "Reconstruirea APK-ului a eșuat."
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveBuiltApkToUri(targetUri: Uri) {
+        val path = _uiState.value.builtApkInfo?.outputFilePath ?: return
+        viewModelScope.launch {
+            try {
+                ApkPipeline.copyFileToUri(getApplication(), File(path), targetUri)
+                _uiState.update { it.copy(statusMessage = "APK-ul tradus a fost salvat cu succes.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to save built APK", e)
+                _uiState.update {
+                    it.copy(errorMessage = e.localizedMessage ?: "Nu s-a putut salva fișierul APK.")
+                }
+            }
+        }
+    }
+
+    fun clearHistory() {
+        ApkPipeline.clearHistory(getApplication())
+        _uiState.update { it.copy(history = emptyList(), statusMessage = "Istoricul a fost șters.") }
+    }
+}

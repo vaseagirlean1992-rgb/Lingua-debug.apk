@@ -1,0 +1,6 @@
+{
+  "name": "APK Lingua",
+  "description": "Translate Android APK string resources from English to Russian and export rebuilt signed APKs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
