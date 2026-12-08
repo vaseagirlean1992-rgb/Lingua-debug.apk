@@ -232,6 +232,7 @@ object ApkPipeline {
                 parsed = parsedArsc,
                 excludedResIds = manifestSummary.nonUiReferencedResIds
             )
+            val detectedFramework = detectFramework(zip)
 
             val metadata = ApkMetadata(
                 fileName = displayName,
@@ -246,7 +247,8 @@ object ApkPipeline {
                 translatableCount = entries.size,
                 existingLocales = parsedArsc.locales,
                 isSampleApk = isSample,
-                isSplitBaseApk = manifestSummary.isSplitRequired
+                isSplitBaseApk = manifestSummary.isSplitRequired,
+                detectedFramework = detectedFramework
             )
 
             return LoadedApkSession(
@@ -256,6 +258,21 @@ object ApkPipeline {
                 strings = entries
             )
         }
+    }
+
+    private fun detectFramework(zip: ZipFile): String? {
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val name = entries.nextElement().name
+            when {
+                name.endsWith("/libflutter.so") || name.endsWith("/libapp.so") -> return "Flutter"
+                name == "assets/index.android.bundle" ||
+                    name.endsWith("/libreactnativejni.so") ||
+                    name.endsWith("/libhermes.so") -> return "React Native"
+                name.endsWith("/libunity.so") || name.startsWith("assets/bin/Data/") -> return "Unity"
+            }
+        }
+        return null
     }
 
     suspend fun buildAndSignTranslatedApk(

@@ -24,6 +24,7 @@ object ArscBinaryCodec {
     private const val FLAG_UTF8 = 1 shl 8
 
     private const val TYPE_ENTRY_COMPLEX = 0x0001
+    private const val TYPE_ENTRY_COMPACT = 0x0008
     private const val TYPE_FLAG_SPARSE = 0x01
     private const val TYPE_FLAG_OFFSET16 = 0x02
     private const val RES_VALUE_TYPE_STRING = 0x03
@@ -204,8 +205,274 @@ object ArscBinaryCodec {
         }
 
         // Update ResTable_header.size
-        ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).putInt(4, newTotalSize)
+        val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        outBuf.putInt(4, newTotalSize)
+
+        // Prevent locale shadowing (e.g. values-ro, values-en-rGB, partial values-ru)
+        // for any resource whose default entry was translated into Russian.
+        suppressShadowingLocales(
+            arsc = out,
+            buf = outBuf,
+            packagesStartOffset = tableHeaderSize + newPoolBytes.size,
+            replacements = replacements
+        )
+
         return out
+    }
+
+    private fun suppressShadowingLocales(
+        arsc: ByteArray,
+        buf: ByteBuffer,
+        packagesStartOffset: Int,
+        replacements: Map<Int, String>
+    ) {
+        var offset = packagesStartOffset
+        val limit = arsc.size
+
+        while (offset + 8 <= limit) {
+            val chunkType = buf.getShort(offset).toInt() and 0xFFFF
+            val chunkHeaderSize = buf.getShort(offset + 2).toInt() and 0xFFFF
+            val chunkSize = buf.getInt(offset + 4)
+            if (chunkSize <= 0 || offset + chunkSize > limit) break
+
+            if (chunkType == RES_TABLE_PACKAGE_TYPE && offset + 284 <= limit) {
+                suppressShadowingInPackage(
+                    arsc = arsc,
+                    buf = buf,
+                    pkgOffset = offset,
+                    pkgHeaderSize = chunkHeaderSize,
+                    pkgEnd = offset + chunkSize,
+                    replacements = replacements
+                )
+            }
+            offset += chunkSize
+        }
+    }
+
+    private data class TypeChunkMeta(
+        val offset: Int,
+        val headerSize: Int,
+        val end: Int,
+        val typeId: Int,
+        val flags: Int,
+        val entryCount: Int,
+        val entriesStart: Int,
+        val localeTag: String
+    )
+
+    private fun suppressShadowingInPackage(
+        arsc: ByteArray,
+        buf: ByteBuffer,
+        pkgOffset: Int,
+        pkgHeaderSize: Int,
+        pkgEnd: Int,
+        replacements: Map<Int, String>
+    ) {
+        val packageId = buf.getInt(pkgOffset + 8)
+        val typeStringsRel = buf.getInt(pkgOffset + 268)
+        val typeStrings = if (typeStringsRel > 0 && pkgOffset + typeStringsRel + 28 <= pkgEnd) {
+            readStringPool(arsc, pkgOffset + typeStringsRel).strings
+        } else emptyList()
+
+        val stringTypeChunks = ArrayList<TypeChunkMeta>()
+        var offset = pkgOffset + pkgHeaderSize
+        while (offset + 8 <= pkgEnd) {
+            val chunkType = buf.getShort(offset).toInt() and 0xFFFF
+            val chunkHeaderSize = buf.getShort(offset + 2).toInt() and 0xFFFF
+            val chunkSize = buf.getInt(offset + 4)
+            if (chunkSize <= 0 || offset + chunkSize > pkgEnd) break
+
+            if (chunkType == RES_TABLE_TYPE_TYPE && offset + 24 <= pkgEnd) {
+                val typeId = arsc[offset + 8].toInt() and 0xFF
+                val typeName = typeStrings.getOrNull(typeId - 1) ?: "type_$typeId"
+                if (typeName == "string" || typeName == "plurals" || typeName == "array") {
+                    stringTypeChunks.add(
+                        TypeChunkMeta(
+                            offset = offset,
+                            headerSize = chunkHeaderSize,
+                            end = offset + chunkSize,
+                            typeId = typeId,
+                            flags = arsc[offset + 9].toInt() and 0xFF,
+                            entryCount = buf.getInt(offset + 12),
+                            entriesStart = buf.getInt(offset + 16),
+                            localeTag = readConfigLocale(arsc, buf, offset + 20)
+                        )
+                    )
+                }
+            }
+            offset += chunkSize
+        }
+
+        if (stringTypeChunks.isEmpty()) return
+
+        // Pass 1: collect all resource IDs whose default locale entries were translated
+        val defaultSimplePoolByResId = HashMap<Int, Int>()
+        val defaultComplexItemsByResId = HashMap<Int, List<Pair<Int, Int>>>()
+
+        for (chunk in stringTypeChunks) {
+            if (chunk.localeTag != "default") continue
+            val isSparse = (chunk.flags and TYPE_FLAG_SPARSE) != 0
+            val isOffset16 = (chunk.flags and TYPE_FLAG_OFFSET16) != 0
+            val offsetsArrayStart = chunk.offset + chunk.headerSize
+            val dataStart = chunk.offset + chunk.entriesStart
+
+            for (i in 0 until chunk.entryCount) {
+                val entryIdxAndRel = readTypeEntrySlot(buf, chunk.end, offsetsArrayStart, i, isSparse, isOffset16)
+                    ?: continue
+                val entryIndex = entryIdxAndRel.first
+                val entryOff = dataStart + entryIdxAndRel.second
+                if (entryOff + 8 > chunk.end) continue
+
+                val resId = (packageId shl 24) or (chunk.typeId shl 16) or (entryIndex and 0xFFFF)
+                val entryFlags = buf.getShort(entryOff + 2).toInt() and 0xFFFF
+
+                if ((entryFlags and TYPE_ENTRY_COMPACT) != 0) {
+                    val dataType = arsc[entryOff + 3].toInt() and 0xFF
+                    val data = buf.getInt(entryOff + 4)
+                    if (dataType == RES_VALUE_TYPE_STRING && data in replacements) {
+                        defaultSimplePoolByResId[resId] = data
+                    }
+                } else if ((entryFlags and TYPE_ENTRY_COMPLEX) == 0) {
+                    val entrySize = buf.getShort(entryOff).toInt() and 0xFFFF
+                    val valOff = entryOff + entrySize
+                    if (valOff + 8 <= chunk.end) {
+                        val dataType = arsc[valOff + 3].toInt() and 0xFF
+                        val data = buf.getInt(valOff + 4)
+                        if (dataType == RES_VALUE_TYPE_STRING && data in replacements) {
+                            defaultSimplePoolByResId[resId] = data
+                        }
+                    }
+                } else {
+                    val entrySize = buf.getShort(entryOff).toInt() and 0xFFFF
+                    if (entrySize >= 16 && entryOff + entrySize <= chunk.end) {
+                        val count = buf.getInt(entryOff + 12)
+                        val items = ArrayList<Pair<Int, Int>>()
+                        var anyTranslated = false
+                        var mapOff = entryOff + entrySize
+                        for (m in 0 until count.coerceAtMost(256)) {
+                            if (mapOff + 12 > chunk.end) break
+                            val mapName = buf.getInt(mapOff)
+                            val dataType = arsc[mapOff + 7].toInt() and 0xFF
+                            val data = buf.getInt(mapOff + 8)
+                            if (dataType == RES_VALUE_TYPE_STRING) {
+                                items.add(mapName to data)
+                                if (data in replacements) anyTranslated = true
+                            }
+                            mapOff += 12
+                        }
+                        if (anyTranslated && items.isNotEmpty()) {
+                            defaultComplexItemsByResId[resId] = items
+                        }
+                    }
+                }
+            }
+        }
+
+        if (defaultSimplePoolByResId.isEmpty() && defaultComplexItemsByResId.isEmpty()) return
+
+        // Pass 2: clear or redirect non-default locale overrides so Android resolves to default Russian strings
+        for (chunk in stringTypeChunks) {
+            if (chunk.localeTag == "default") continue
+            val isSparse = (chunk.flags and TYPE_FLAG_SPARSE) != 0
+            val isOffset16 = (chunk.flags and TYPE_FLAG_OFFSET16) != 0
+            val offsetsArrayStart = chunk.offset + chunk.headerSize
+            val dataStart = chunk.offset + chunk.entriesStart
+
+            for (i in 0 until chunk.entryCount) {
+                val entryIdxAndRel = readTypeEntrySlot(buf, chunk.end, offsetsArrayStart, i, isSparse, isOffset16)
+                    ?: continue
+                val entryIndex = entryIdxAndRel.first
+                val resId = (packageId shl 24) or (chunk.typeId shl 16) or (entryIndex and 0xFFFF)
+
+                val isTranslatedSimple = resId in defaultSimplePoolByResId
+                val isTranslatedComplex = resId in defaultComplexItemsByResId
+                if (!isTranslatedSimple && !isTranslatedComplex) continue
+
+                if (!isSparse) {
+                    if (isOffset16) {
+                        buf.putShort(offsetsArrayStart + i * 2, 0xFFFF.toShort())
+                    } else {
+                        buf.putInt(offsetsArrayStart + i * 4, -1)
+                    }
+                } else {
+                    // Sparse tables cannot use NO_ENTRY offsets; redirect pool indices directly to the translated default string
+                    val entryOff = dataStart + entryIdxAndRel.second
+                    if (entryOff + 8 > chunk.end) continue
+                    val entryFlags = buf.getShort(entryOff + 2).toInt() and 0xFFFF
+
+                    if ((entryFlags and TYPE_ENTRY_COMPACT) != 0) {
+                        val dataType = arsc[entryOff + 3].toInt() and 0xFF
+                        val targetPoolIdx = defaultSimplePoolByResId[resId]
+                        if (dataType == RES_VALUE_TYPE_STRING && targetPoolIdx != null) {
+                            buf.putInt(entryOff + 4, targetPoolIdx)
+                        }
+                    } else if ((entryFlags and TYPE_ENTRY_COMPLEX) == 0) {
+                        val entrySize = buf.getShort(entryOff).toInt() and 0xFFFF
+                        val valOff = entryOff + entrySize
+                        val targetPoolIdx = defaultSimplePoolByResId[resId]
+                        if (valOff + 8 <= chunk.end && targetPoolIdx != null) {
+                            val dataType = arsc[valOff + 3].toInt() and 0xFF
+                            if (dataType == RES_VALUE_TYPE_STRING) {
+                                buf.putInt(valOff + 4, targetPoolIdx)
+                            }
+                        }
+                    } else {
+                        val entrySize = buf.getShort(entryOff).toInt() and 0xFFFF
+                        val defaultItems = defaultComplexItemsByResId[resId]
+                        if (entrySize >= 16 && entryOff + entrySize <= chunk.end && !defaultItems.isNullOrEmpty()) {
+                            val fallbackPoolIdx = defaultItems.firstOrNull { it.second in replacements }?.second
+                                ?: defaultItems.first().second
+                            val count = buf.getInt(entryOff + 12)
+                            var mapOff = entryOff + entrySize
+                            for (m in 0 until count.coerceAtMost(256)) {
+                                if (mapOff + 12 > chunk.end) break
+                                val mapName = buf.getInt(mapOff)
+                                val dataType = arsc[mapOff + 7].toInt() and 0xFF
+                                if (dataType == RES_VALUE_TYPE_STRING) {
+                                    val targetPoolIdx = defaultItems.firstOrNull { it.first == mapName }?.second
+                                        ?: fallbackPoolIdx
+                                    buf.putInt(mapOff + 8, targetPoolIdx)
+                                }
+                                mapOff += 12
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readTypeEntrySlot(
+        buf: ByteBuffer,
+        typeEnd: Int,
+        offsetsArrayStart: Int,
+        slotIndex: Int,
+        isSparse: Boolean,
+        isOffset16: Boolean
+    ): Pair<Int, Int>? {
+        return when {
+            isSparse -> {
+                val itemOff = offsetsArrayStart + slotIndex * 4
+                if (itemOff + 4 > typeEnd) return null
+                val entryIndex = buf.getShort(itemOff).toInt() and 0xFFFF
+                val relOffset = (buf.getShort(itemOff + 2).toInt() and 0xFFFF) * 4
+                entryIndex to relOffset
+            }
+            isOffset16 -> {
+                val itemOff = offsetsArrayStart + slotIndex * 2
+                if (itemOff + 2 > typeEnd) return null
+                val raw = buf.getShort(itemOff).toInt() and 0xFFFF
+                if (raw == 0xFFFF) return null
+                slotIndex to (raw * 4)
+            }
+            else -> {
+                val itemOff = offsetsArrayStart + slotIndex * 4
+                if (itemOff + 4 > typeEnd) return null
+                val raw = buf.getInt(itemOff)
+                if (raw == -1) return null
+                slotIndex to raw
+            }
+        }
     }
 
     private fun parsePackageChunk(
@@ -296,84 +563,100 @@ object ArscBinaryCodec {
         val offsetsArrayStart = typeOffset + typeHeaderSize
         val dataStart = typeOffset + entriesStart
 
-        for (i in 0 until entryCount) {
-            val entryIndex: Int
-            val entryRelOffset: Int
-
-            if (isSparse) {
-                val itemOff = offsetsArrayStart + i * 4
-                if (itemOff + 4 > typeEnd) break
-                entryIndex = buf.getShort(itemOff).toInt() and 0xFFFF
-                entryRelOffset = (buf.getShort(itemOff + 2).toInt() and 0xFFFF) * 4
-            } else if (isOffset16) {
-                val itemOff = offsetsArrayStart + i * 2
-                if (itemOff + 2 > typeEnd) break
-                val raw = buf.getShort(itemOff).toInt() and 0xFFFF
-                if (raw == 0xFFFF) continue
-                entryIndex = i
-                entryRelOffset = raw * 4
-            } else {
-                val itemOff = offsetsArrayStart + i * 4
-                if (itemOff + 4 > typeEnd) break
-                val raw = buf.getInt(itemOff)
-                if (raw == -1) continue
-                entryIndex = i
-                entryRelOffset = raw
+        fun recordRef(poolIdx: Int, ref: ResourceRef) {
+            val existing = outRefs[poolIdx]
+            if (existing == null) {
+                outRefs[poolIdx] = ref
+            } else if (ref.localeTag == "default" && existing.localeTag != "default") {
+                outRefs[poolIdx] = ref
+            } else if (ref.localeTag.startsWith("en") &&
+                existing.localeTag != "default" && !existing.localeTag.startsWith("en")
+            ) {
+                outRefs[poolIdx] = ref
             }
+        }
 
-            val entryOff = dataStart + entryRelOffset
+        for (i in 0 until entryCount) {
+            val entryIdxAndRel = readTypeEntrySlot(buf, typeEnd, offsetsArrayStart, i, isSparse, isOffset16)
+                ?: continue
+            val entryIndex = entryIdxAndRel.first
+            val entryOff = dataStart + entryIdxAndRel.second
             if (entryOff + 8 > typeEnd) continue
 
-            val entrySize = buf.getShort(entryOff).toInt() and 0xFFFF
             val entryFlags = buf.getShort(entryOff + 2).toInt() and 0xFFFF
-            val keyIndex = buf.getInt(entryOff + 4)
-            val keyName = keyStrings.getOrNull(keyIndex) ?: "res_${entryIndex}"
             val resId = (packageId shl 24) or (typeId shl 16) or (entryIndex and 0xFFFF)
 
-            if ((entryFlags and TYPE_ENTRY_COMPLEX) == 0) {
-                val valOff = entryOff + entrySize
-                if (valOff + 8 <= typeEnd) {
-                    val dataType = bytes[valOff + 3].toInt() and 0xFF
-                    val data = buf.getInt(valOff + 4)
-                    if (dataType == RES_VALUE_TYPE_STRING && data in globalPool.strings.indices) {
-                        outIdToPool.putIfAbsent(resId, data)
-                        if (localeTag == "default" || localeTag.startsWith("en")) {
-                            outKeyToPool.putIfAbsent(keyName, data)
-                        }
-                        outRefs.putIfAbsent(
-                            data,
-                            ResourceRef(
-                                poolIndex = data,
-                                resourceId = resId,
-                                keyName = keyName,
-                                typeName = typeName,
-                                localeTag = localeTag
-                            )
-                        )
+            if ((entryFlags and TYPE_ENTRY_COMPACT) != 0) {
+                val keyIndex = buf.getShort(entryOff).toInt() and 0xFFFF
+                val keyName = keyStrings.getOrNull(keyIndex) ?: "res_$entryIndex"
+                val dataType = bytes[entryOff + 3].toInt() and 0xFF
+                val data = buf.getInt(entryOff + 4)
+                if (dataType == RES_VALUE_TYPE_STRING && data in globalPool.strings.indices) {
+                    outIdToPool.putIfAbsent(resId, data)
+                    if (localeTag == "default" || localeTag.startsWith("en")) {
+                        outKeyToPool.putIfAbsent(keyName, data)
                     }
+                    recordRef(
+                        data,
+                        ResourceRef(
+                            poolIndex = data,
+                            resourceId = resId,
+                            keyName = keyName,
+                            typeName = typeName,
+                            localeTag = localeTag
+                        )
+                    )
                 }
             } else {
-                // Complex entry (plurals / array): ResTable_map_entry is 16 bytes (parent at +8, count at +12)
-                if (entrySize >= 16 && entryOff + entrySize <= typeEnd) {
-                    val count = buf.getInt(entryOff + 12)
-                    var mapOff = entryOff + entrySize
-                    for (m in 0 until count.coerceAtMost(256)) {
-                        if (mapOff + 12 > typeEnd) break
-                        val dataType = bytes[mapOff + 7].toInt() and 0xFF
-                        val data = buf.getInt(mapOff + 8)
+                val entrySize = buf.getShort(entryOff).toInt() and 0xFFFF
+                val keyIndex = buf.getInt(entryOff + 4)
+                val keyName = keyStrings.getOrNull(keyIndex) ?: "res_${entryIndex}"
+
+                if ((entryFlags and TYPE_ENTRY_COMPLEX) == 0) {
+                    val valOff = entryOff + entrySize
+                    if (valOff + 8 <= typeEnd) {
+                        val dataType = bytes[valOff + 3].toInt() and 0xFF
+                        val data = buf.getInt(valOff + 4)
                         if (dataType == RES_VALUE_TYPE_STRING && data in globalPool.strings.indices) {
-                            outRefs.putIfAbsent(
+                            outIdToPool.putIfAbsent(resId, data)
+                            if (localeTag == "default" || localeTag.startsWith("en")) {
+                                outKeyToPool.putIfAbsent(keyName, data)
+                            }
+                            recordRef(
                                 data,
                                 ResourceRef(
                                     poolIndex = data,
                                     resourceId = resId,
-                                    keyName = "${keyName}[$m]",
+                                    keyName = keyName,
                                     typeName = typeName,
                                     localeTag = localeTag
                                 )
                             )
                         }
-                        mapOff += 12
+                    }
+                } else {
+                    // Complex entry (plurals / array): ResTable_map_entry is 16 bytes (parent at +8, count at +12)
+                    if (entrySize >= 16 && entryOff + entrySize <= typeEnd) {
+                        val count = buf.getInt(entryOff + 12)
+                        var mapOff = entryOff + entrySize
+                        for (m in 0 until count.coerceAtMost(256)) {
+                            if (mapOff + 12 > typeEnd) break
+                            val dataType = bytes[mapOff + 7].toInt() and 0xFF
+                            val data = buf.getInt(mapOff + 8)
+                            if (dataType == RES_VALUE_TYPE_STRING && data in globalPool.strings.indices) {
+                                recordRef(
+                                    data,
+                                    ResourceRef(
+                                        poolIndex = data,
+                                        resourceId = resId,
+                                        keyName = "${keyName}[$m]",
+                                        typeName = typeName,
+                                        localeTag = localeTag
+                                    )
+                                )
+                            }
+                            mapOff += 12
+                        }
                     }
                 }
             }
@@ -391,8 +674,9 @@ object ArscBinaryCodec {
         val c1 = bytes[configOffset + 11].toInt() and 0xFF
         val country = decodePackedCode(c0, c1)
         return when {
-            lang.isEmpty() -> "default"
+            lang.isEmpty() && country.isEmpty() -> "default"
             country.isEmpty() -> lang
+            lang.isEmpty() -> country
             else -> "$lang-$country"
         }
     }

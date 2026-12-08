@@ -33,6 +33,7 @@ object SplitApkMerger {
     private const val TYPE_STRING = 0x03
     private const val TYPE_INT_BOOLEAN = 0x12
     private const val TYPE_ENTRY_COMPLEX = 0x0001
+    private const val TYPE_ENTRY_COMPACT = 0x0008
     private const val TYPE_FLAG_SPARSE = 0x01
     private const val TYPE_FLAG_OFFSET16 = 0x02
 
@@ -552,40 +553,60 @@ object SplitApkMerger {
             val entryOff = entriesStart + relOff
             if (entryOff + 8 > rawChunk.size) continue
 
-            val entrySize = buf.getShort(entryOff).toInt() and 0xFFFF
             val entryFlags = buf.getShort(entryOff + 2).toInt() and 0xFFFF
-            val oldKeyIdx = buf.getInt(entryOff + 4)
-            val keyName = splitKeyStrings.getOrNull(oldKeyIdx)
-            if (keyName != null) {
-                buf.putInt(entryOff + 4, internKey(keyName))
-            }
 
-            if ((entryFlags and TYPE_ENTRY_COMPLEX) == 0) {
-                val valOff = entryOff + entrySize
-                if (valOff + 8 <= rawChunk.size) {
-                    val dataType = rawChunk[valOff + 3].toInt() and 0xFF
-                    if (dataType == TYPE_STRING) {
-                        val oldStrIdx = buf.getInt(valOff + 4)
-                        val str = splitGlobalStrings.getOrNull(oldStrIdx)
-                        if (str != null) {
-                            buf.putInt(valOff + 4, internGlobalString(str))
-                        }
+            if ((entryFlags and TYPE_ENTRY_COMPACT) != 0) {
+                val oldKeyIdx = buf.getShort(entryOff).toInt() and 0xFFFF
+                val keyName = splitKeyStrings.getOrNull(oldKeyIdx)
+                if (keyName != null) {
+                    val newKeyIdx = internKey(keyName)
+                    if (newKeyIdx <= 0xFFFF) {
+                        buf.putShort(entryOff, newKeyIdx.toShort())
                     }
                 }
-            } else if (entrySize >= 16 && entryOff + entrySize <= rawChunk.size) {
-                val count = buf.getInt(entryOff + 12)
-                var mapOff = entryOff + entrySize
-                for (m in 0 until count.coerceAtMost(256)) {
-                    if (mapOff + 12 > rawChunk.size) break
-                    val dataType = rawChunk[mapOff + 7].toInt() and 0xFF
-                    if (dataType == TYPE_STRING) {
-                        val oldStrIdx = buf.getInt(mapOff + 8)
-                        val str = splitGlobalStrings.getOrNull(oldStrIdx)
-                        if (str != null) {
-                            buf.putInt(mapOff + 8, internGlobalString(str))
+                val dataType = rawChunk[entryOff + 3].toInt() and 0xFF
+                if (dataType == TYPE_STRING) {
+                    val oldStrIdx = buf.getInt(entryOff + 4)
+                    val str = splitGlobalStrings.getOrNull(oldStrIdx)
+                    if (str != null) {
+                        buf.putInt(entryOff + 4, internGlobalString(str))
+                    }
+                }
+            } else {
+                val entrySize = buf.getShort(entryOff).toInt() and 0xFFFF
+                val oldKeyIdx = buf.getInt(entryOff + 4)
+                val keyName = splitKeyStrings.getOrNull(oldKeyIdx)
+                if (keyName != null) {
+                    buf.putInt(entryOff + 4, internKey(keyName))
+                }
+
+                if ((entryFlags and TYPE_ENTRY_COMPLEX) == 0) {
+                    val valOff = entryOff + entrySize
+                    if (valOff + 8 <= rawChunk.size) {
+                        val dataType = rawChunk[valOff + 3].toInt() and 0xFF
+                        if (dataType == TYPE_STRING) {
+                            val oldStrIdx = buf.getInt(valOff + 4)
+                            val str = splitGlobalStrings.getOrNull(oldStrIdx)
+                            if (str != null) {
+                                buf.putInt(valOff + 4, internGlobalString(str))
+                            }
                         }
                     }
-                    mapOff += 12
+                } else if (entrySize >= 16 && entryOff + entrySize <= rawChunk.size) {
+                    val count = buf.getInt(entryOff + 12)
+                    var mapOff = entryOff + entrySize
+                    for (m in 0 until count.coerceAtMost(256)) {
+                        if (mapOff + 12 > rawChunk.size) break
+                        val dataType = rawChunk[mapOff + 7].toInt() and 0xFF
+                        if (dataType == TYPE_STRING) {
+                            val oldStrIdx = buf.getInt(mapOff + 8)
+                            val str = splitGlobalStrings.getOrNull(oldStrIdx)
+                            if (str != null) {
+                                buf.putInt(mapOff + 8, internGlobalString(str))
+                            }
+                        }
+                        mapOff += 12
+                    }
                 }
             }
         }

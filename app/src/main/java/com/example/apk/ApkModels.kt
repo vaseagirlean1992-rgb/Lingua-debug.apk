@@ -40,7 +40,8 @@ data class ApkMetadata(
     val translatableCount: Int,
     val existingLocales: List<String>,
     val isSampleApk: Boolean = false,
-    val isSplitBaseApk: Boolean = false
+    val isSplitBaseApk: Boolean = false,
+    val detectedFramework: String? = null
 )
 
 data class BuiltApkInfo(

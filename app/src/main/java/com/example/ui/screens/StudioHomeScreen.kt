@@ -396,6 +396,37 @@ private fun ApkInspectorCard(metadata: ApkMetadata) {
                     }
                 }
             }
+
+            val framework = metadata.detectedFramework
+            if (framework != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        val note = when (framework) {
+                            "React Native" -> "Framework detectat: React Native. O mare parte din interfață este în cod JavaScript / server (nu în resources.arsc), deci doar elementele Android native se traduc în rusă."
+                            "Flutter" -> "Framework detectat: Flutter. Interfața este compilată în cod nativ Dart (libapp.so), nu în resources.arsc — traducerea va acoperi doar dialogurile și permisiunile Android."
+                            else -> "Engine detectat: $framework. Textele afișate direct din engine sau de pe server nu se află în resources.arsc și nu pot fi traduse complet."
+                        }
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
         }
     }
 }

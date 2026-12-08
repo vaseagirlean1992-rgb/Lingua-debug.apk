@@ -307,4 +307,223 @@ class ArscBinaryCodecTest {
             assertTrue(parsed.globalPool.stringCount > 0)
         }
     }
+
+    @Test
+    fun compactEntriesAndLocaleShadowing_parseAndRewrite_clearsAndRedirectsOverrides() {
+        val originalArsc = buildMultiLocaleCompactArsc()
+        val parsed = ArscBinaryCodec.parse(originalArsc)
+        assertTrue(parsed.locales.contains("ro"))
+        assertTrue(parsed.locales.contains("ru"))
+
+        val extracted = ArscBinaryCodec.extractTranslatableStrings(parsed)
+        val keys = extracted.map { it.keyName }.toSet()
+        assertTrue("compact entry s_home must be extracted", "s_home" in keys)
+        assertTrue("compact entry s_settings must be extracted", "s_settings" in keys)
+
+        val homeEntry = extracted.first { it.keyName == "s_home" }
+        val settingsEntry = extracted.first { it.keyName == "s_settings" }
+        assertEquals("default", homeEntry.localeTag)
+        assertEquals("default", settingsEntry.localeTag)
+
+        val rewritten = ArscBinaryCodec.rewriteArsc(
+            originalArscBytes = originalArsc,
+            replacements = mapOf(
+                homeEntry.poolIndex to "Главная",
+                settingsEntry.poolIndex to "Настройки"
+            )
+        )
+        val reparsed = ArscBinaryCodec.parse(rewritten)
+        assertEquals("Главная", reparsed.globalPool.strings[homeEntry.poolIndex])
+        assertEquals("Настройки", reparsed.globalPool.strings[settingsEntry.poolIndex])
+
+        // Non-sparse 'ro' override must no longer shadow 's_home', and sparse 'ru' must point to 's_settings' default poolIndex
+        assertFalse(reparsed.resourceRefs.values.any { it.localeTag == "ro" && it.resourceId == homeEntry.resourceId })
+        val ruOverride = reparsed.resourceRefs.values.firstOrNull { it.localeTag == "ru" && it.resourceId == settingsEntry.resourceId }
+        if (ruOverride != null) {
+            assertEquals("Настройки", reparsed.globalPool.strings[ruOverride.poolIndex])
+        }
+    }
+
+    private fun buildMultiLocaleCompactArsc(): ByteArray {
+        // Pool indices: 0="Home", 1="Settings", 2="Acasă" (ro), 3="Settings" duplicate / EN stub in ru
+        val globalPoolBytes = buildStringPoolChunk(
+            listOf("Home", "Settings", "Acasă", "StubSettings")
+        )
+        val typePoolBytes = buildStringPoolChunk(listOf("string"))
+        val keyPoolBytes = buildStringPoolChunk(listOf("s_home", "s_settings"))
+
+        // TypeSpec chunk: 2 entries
+        val typeSpec = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0x0202)
+            putShort(16)
+            putInt(24)
+            put(1) // typeId=1
+            put(0)
+            putShort(0)
+            putInt(2)
+            putInt(0)
+            putInt(0)
+        }.array()
+
+        // Default compact chunk (OFFSET16 + FLAG_COMPACT=0x0008): 2 entries
+        val defaultType = buildTypeChunk(
+            headerFlags = 0x02, // OFFSET16
+            lang = 0,
+            entryCount = 2,
+            offsets = shortArrayOf(0, 2),
+            entriesData = byteArrayOf(
+                // Entry 0: key=0 (uint16), flags=0x0308 (type=string, FLAG_COMPACT), data=0
+                0x00, 0x00, 0x08, 0x03, 0x00, 0x00, 0x00, 0x00,
+                // Entry 1: key=1 (uint16), flags=0x0308, data=1
+                0x01, 0x00, 0x08, 0x03, 0x01, 0x00, 0x00, 0x00
+            )
+        )
+
+        // 'ro' compact chunk overriding entry 0 ('Acasă', poolIndex 2) and NO_ENTRY (0xFFFF) for entry 1
+        val roLang = ('r'.code) or ('o'.code shl 8)
+        val roType = buildTypeChunk(
+            headerFlags = 0x02, // OFFSET16
+            lang = roLang,
+            entryCount = 2,
+            offsets = shortArrayOf(0, 0xFFFF.toShort()),
+            entriesData = byteArrayOf(
+                0x00, 0x00, 0x08, 0x03, 0x02, 0x00, 0x00, 0x00
+            )
+        )
+
+        // 'ru' sparse chunk overriding entry 1 ('StubSettings', poolIndex 3)
+        val ruLang = ('r'.code) or ('u'.code shl 8)
+        val ruSparseOffsets = byteArrayOf(
+            // entryIndex=1 (uint16), relOffset16=0 (uint16)
+            0x01, 0x00, 0x00, 0x00
+        )
+        val ruType = buildSparseTypeChunk(
+            lang = ruLang,
+            sparseOffsets = ruSparseOffsets,
+            entriesData = byteArrayOf(
+                0x01, 0x00, 0x08, 0x03, 0x03, 0x00, 0x00, 0x00
+            )
+        )
+
+        val pkgHeaderSize = 288
+        val pkgSize = pkgHeaderSize + typePoolBytes.size + keyPoolBytes.size +
+            typeSpec.size + defaultType.size + roType.size + ruType.size
+        val pkgBuf = java.nio.ByteBuffer.allocate(pkgSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        pkgBuf.putShort(0x0200)
+        pkgBuf.putShort(pkgHeaderSize.toShort())
+        pkgBuf.putInt(pkgSize)
+        pkgBuf.putInt(0x7F)
+        pkgBuf.put(ByteArray(256)) // name
+        pkgBuf.putInt(pkgHeaderSize) // typeStrings rel
+        pkgBuf.putInt(1)
+        pkgBuf.putInt(pkgHeaderSize + typePoolBytes.size) // keyStrings rel
+        pkgBuf.putInt(2)
+        pkgBuf.putInt(0) // typeIdOffset
+        pkgBuf.put(typePoolBytes)
+        pkgBuf.put(keyPoolBytes)
+        pkgBuf.put(typeSpec)
+        pkgBuf.put(defaultType)
+        pkgBuf.put(roType)
+        pkgBuf.put(ruType)
+        val pkgBytes = pkgBuf.array()
+
+        val tableSize = 12 + globalPoolBytes.size + pkgBytes.size
+        val tableBuf = java.nio.ByteBuffer.allocate(tableSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        tableBuf.putShort(0x0002)
+        tableBuf.putShort(12)
+        tableBuf.putInt(tableSize)
+        tableBuf.putInt(1)
+        tableBuf.put(globalPoolBytes)
+        tableBuf.put(pkgBytes)
+        return tableBuf.array()
+    }
+
+    private fun buildStringPoolChunk(strings: List<String>): ByteArray {
+        val headerSize = 28
+        val strOffsets = IntArray(strings.size)
+        val strData = java.io.ByteArrayOutputStream()
+        for (i in strings.indices) {
+            strOffsets[i] = strData.size()
+            val b = strings[i].toByteArray(Charsets.UTF_8)
+            strData.write(strings[i].length)
+            strData.write(b.size)
+            strData.write(b)
+            strData.write(0)
+        }
+        while (strData.size() % 4 != 0) strData.write(0)
+        val strBytes = strData.toByteArray()
+        val stringsStart = headerSize + strings.size * 4
+        val poolSize = stringsStart + strBytes.size
+        return java.nio.ByteBuffer.allocate(poolSize).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0x0001)
+            putShort(headerSize.toShort())
+            putInt(poolSize)
+            putInt(strings.size)
+            putInt(0)
+            putInt(0x100) // UTF8
+            putInt(stringsStart)
+            putInt(0)
+            strOffsets.forEach { putInt(it) }
+            put(strBytes)
+        }.array()
+    }
+
+    private fun buildTypeChunk(
+        headerFlags: Int,
+        lang: Int,
+        entryCount: Int,
+        offsets: ShortArray,
+        entriesData: ByteArray
+    ): ByteArray {
+        val chunkHeader = 84
+        val offsetsPad = ((offsets.size * 2) + 3) and 3.inv()
+        val entriesStart = chunkHeader + offsetsPad
+        val totalSize = entriesStart + entriesData.size
+        return java.nio.ByteBuffer.allocate(totalSize).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0x0201)
+            putShort(chunkHeader.toShort())
+            putInt(totalSize)
+            put(1) // typeId
+            put(headerFlags.toByte())
+            putShort(0)
+            putInt(entryCount)
+            putInt(entriesStart)
+            putInt(64) // ResTable_config.size
+            putInt(0) // imsi
+            putShort(lang.toShort())
+            putShort(0) // country
+            position(chunkHeader)
+            offsets.forEach { putShort(it) }
+            position(entriesStart)
+            put(entriesData)
+        }.array()
+    }
+
+    private fun buildSparseTypeChunk(
+        lang: Int,
+        sparseOffsets: ByteArray,
+        entriesData: ByteArray
+    ): ByteArray {
+        val chunkHeader = 84
+        val entriesStart = chunkHeader + sparseOffsets.size
+        val totalSize = entriesStart + entriesData.size
+        return java.nio.ByteBuffer.allocate(totalSize).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0x0201)
+            putShort(chunkHeader.toShort())
+            putInt(totalSize)
+            put(1) // typeId
+            put(0x01) // TYPE_FLAG_SPARSE
+            putShort(0)
+            putInt(sparseOffsets.size / 4)
+            putInt(entriesStart)
+            putInt(64)
+            putInt(0)
+            putShort(lang.toShort())
+            putShort(0)
+            position(chunkHeader)
+            put(sparseOffsets)
+            position(entriesStart)
+            put(entriesData)
+        }.array()
+    }
 }
