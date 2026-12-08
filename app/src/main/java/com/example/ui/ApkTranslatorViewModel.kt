@@ -12,6 +12,7 @@ import com.example.apk.ApkStringEntry
 import com.example.apk.BuiltApkInfo
 import com.example.apk.LoadedApkSession
 import com.example.apk.TranslationProjectHistoryItem
+import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -196,9 +197,23 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private fun ensureFirebaseReady(): Boolean {
+        val ctx = getApplication<Application>()
+        if (FirebaseApp.getApps(ctx).isNotEmpty()) return true
+        return FirebaseApp.initializeApp(ctx) != null
+    }
+
     fun startBatchTranslation() {
         val state = _uiState.value
         if (state.isTranslating) return
+        if (!ensureFirebaseReady()) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Firebase nu este inițializat în acest APK (lipsește app/google-services.json la compilare). Adaugă secretul GOOGLE_SERVICES_JSON în GitHub Actions și reconstruiește APK-ul."
+                )
+            }
+            return
+        }
         val pending = state.strings.filter { it.isSelectedForTranslation && !it.isTranslated }
         if (pending.isEmpty()) {
             _uiState.update { it.copy(statusMessage = "Toate șirurile selectate sunt deja traduse.") }
@@ -277,6 +292,14 @@ class ApkTranslatorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun translateSingleEntry(poolIndex: Int) {
+        if (!ensureFirebaseReady()) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Firebase nu este inițializat în acest APK (lipsește app/google-services.json la compilare)."
+                )
+            }
+            return
+        }
         val entry = _uiState.value.strings.find { it.poolIndex == poolIndex } ?: return
         val appContextLabel = _uiState.value.metadata?.appLabel ?: "Android App"
         viewModelScope.launch {
