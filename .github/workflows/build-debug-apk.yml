@@ -85,10 +85,20 @@ jobs:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
+          CANDIDATE=""
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            CANDIDATE="$GOOGLE_SERVICES_JSON"
           elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > app/google-services.json
+            CANDIDATE="$(printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d || true)"
+          fi
+          if [ -n "$CANDIDATE" ]; then
+            if printf '%s' "$CANDIDATE" | grep -q "com.aistudio.apktranslator.rkvxzm"; then
+              printf '%s\n' "$CANDIDATE" > app/google-services.json
+            elif [ ! -s app/google-services.json ]; then
+              printf '%s\n' "$CANDIDATE" > app/google-services.json
+            else
+              echo "::warning::Secretul GOOGLE_SERVICES_JSON nu conține com.aistudio.apktranslator.rkvxzm; se păstrează app/google-services.json din repository."
+            fi
           fi
           if [ ! -s app/google-services.json ]; then
             echo "::error::Lipsește app/google-services.json! Adaugă secretul GOOGLE_SERVICES_JSON în GitHub (Settings -> Secrets and variables -> Actions) cu conținutul fișierului app/google-services.json din AI Studio."

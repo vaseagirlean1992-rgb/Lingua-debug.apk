@@ -68,4 +68,12 @@ class ExampleRobolectricTest {
         assertTrue(extracted.strings.isNotEmpty())
         sampleFile.delete()
     }
+
+    @Test
+    fun `app check placeholder error token detection works`() {
+        assertTrue(com.example.ai.isFirebasePlaceholderErrorToken("eyJlcnJvciI6IlVOS05PV05fRVJST1IifQ=="))
+        assertTrue(com.example.ai.isFirebasePlaceholderErrorToken(""))
+        val validJwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2ln"
+        org.junit.Assert.assertFalse(com.example.ai.isFirebasePlaceholderErrorToken(validJwt))
+    }
 }

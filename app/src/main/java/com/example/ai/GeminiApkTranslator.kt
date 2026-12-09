@@ -187,12 +187,17 @@ class GeminiApkTranslator {
         return result
     }
 
+    private fun isAppCheckFailure(e: Exception): Boolean {
+        val message = e.message.orEmpty().lowercase()
+        return "app check" in message || "appcheck" in message
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
         }
         val message = e.message.orEmpty().lowercase()
-        if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+        if ("app check" in message || "appcheck" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
             return false
         }
         if (e is ServerException) {
@@ -212,6 +217,11 @@ class GeminiApkTranslator {
         targetLanguage: TranslationTargetLanguage,
         block: suspend (GenerativeModel) -> T
     ): T {
+        when (val precheck = ensureValidAppCheckToken(forceRefresh = false)) {
+            is AppCheckTokenVerification.Ready -> Unit
+            is AppCheckTokenVerification.Failed -> throw IllegalStateException(precheck.userMessage, precheck.cause)
+        }
+
         val primaryModel = getModel("gemini-4-hydrogen", ThinkingLevel.LOW, targetLanguage)
         val fallbackModel = getModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, targetLanguage)
         val secondaryModel = getModel("gemini-3.8-flash", ThinkingLevel.LOW, targetLanguage)
@@ -235,6 +245,7 @@ class GeminiApkTranslator {
         }
 
         var lastException: Exception? = null
+        var retriedAppCheck = false
         for ((index, entry) in attemptPlan.withIndex()) {
             val (modelInfo, backoffMs) = entry
             val (modelTag, model, timeoutMs) = modelInfo
@@ -254,6 +265,37 @@ class GeminiApkTranslator {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (isAppCheckFailure(e)) {
+                    if (!retriedAppCheck) {
+                        retriedAppCheck = true
+                        Log.w(TAG, "App Check rejected token; forcing token refresh and retrying same model ($modelTag)", e)
+                        when (val refreshed = ensureValidAppCheckToken(forceRefresh = true)) {
+                            is AppCheckTokenVerification.Ready -> {
+                                delay(350L)
+                                try {
+                                    return withTimeout(timeoutMs) { block(model) }
+                                } catch (retryEx: CancellationException) {
+                                    throw retryEx
+                                } catch (retryEx: Exception) {
+                                    if (isAppCheckFailure(retryEx)) {
+                                        throw IllegalStateException(
+                                            "Tokenul Firebase App Check este respins de server (403). Dacă APK-ul a fost compilat în GitHub Actions, verifică secretul GOOGLE_SERVICES_JSON și reîncearcă.",
+                                            retryEx
+                                        )
+                                    }
+                                    throw retryEx
+                                }
+                            }
+                            is AppCheckTokenVerification.Failed -> {
+                                throw IllegalStateException(refreshed.userMessage, refreshed.cause ?: e)
+                            }
+                        }
+                    }
+                    throw IllegalStateException(
+                        "Tokenul Firebase App Check este respins de server (403). Verifică conexiunea și configurația Firebase a APK-ului.",
+                        e
+                    )
+                }
                 if (!isTransientAiFailure(e)) {
                     throw e
                 }
