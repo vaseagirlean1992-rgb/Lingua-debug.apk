@@ -47,7 +47,8 @@ object SplitApkMerger {
     fun mergeSplitsToUniversalApk(
         baseApk: File,
         splitApks: List<File>,
-        outputApk: File
+        outputApk: File,
+        includeLanguageSplits: Boolean = false
     ) {
         val validSplits = splitApks.filter { it.exists() && it.canRead() && it.length() > 0L }
         if (validSplits.isEmpty()) {
@@ -70,7 +71,8 @@ object SplitApkMerger {
                 val splitArscList = openedSplits.mapNotNull { z ->
                     z.getEntry("resources.arsc")?.let { e -> z.getInputStream(e).use { it.readBytes() } }
                 }
-                if (splitArscList.isEmpty()) baseArscBytes else mergeArscTables(baseArscBytes, splitArscList)
+                if (splitArscList.isEmpty()) baseArscBytes
+                else mergeArscTables(baseArscBytes, splitArscList, includeLanguageSplits)
             } else {
                 null
             }
@@ -279,7 +281,11 @@ object SplitApkMerger {
         return result
     }
 
-    fun mergeArscTables(baseArsc: ByteArray, splitArscList: List<ByteArray>): ByteArray {
+    fun mergeArscTables(
+        baseArsc: ByteArray,
+        splitArscList: List<ByteArray>,
+        includeLanguageSplits: Boolean = false
+    ): ByteArray {
         val baseBuf = ByteBuffer.wrap(baseArsc).order(ByteOrder.LITTLE_ENDIAN)
         if (baseArsc.size < 12 || (baseBuf.getShort(0).toInt() and 0xFFFF) != RES_TABLE_TYPE) {
             return baseArsc
@@ -322,6 +328,7 @@ object SplitApkMerger {
                     mergeSplitsIntoPackage(
                         basePkgBytes = pkgBytes,
                         splitArscList = splitArscList,
+                        includeLanguageSplits = includeLanguageSplits,
                         internGlobalString = ::internGlobalString
                     )
                 )
@@ -347,6 +354,7 @@ object SplitApkMerger {
     private fun mergeSplitsIntoPackage(
         basePkgBytes: ByteArray,
         splitArscList: List<ByteArray>,
+        includeLanguageSplits: Boolean,
         internGlobalString: (String) -> Int
     ): ByteArray {
         val pkgBuf = ByteBuffer.wrap(basePkgBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -458,7 +466,7 @@ object SplitApkMerger {
                                     val typeName = sTypes.getOrNull(splitTypeId - 1) ?: "type_$splitTypeId"
                                     val hasLocale = childOff + 30 <= sEnd &&
                                         (splitArsc[childOff + 28].toInt() != 0 || splitArsc[childOff + 29].toInt() != 0)
-                                    if (hasLocale && typeName in setOf("string", "plurals", "array")) {
+                                    if (!includeLanguageSplits && hasLocale && typeName in setOf("string", "plurals", "array")) {
                                         childOff += subSize
                                         continue
                                     }

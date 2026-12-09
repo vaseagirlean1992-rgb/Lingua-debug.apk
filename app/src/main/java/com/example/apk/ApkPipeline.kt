@@ -199,7 +199,8 @@ object ApkPipeline {
             SplitApkMerger.mergeSplitsToUniversalApk(
                 baseApk = sourceFile,
                 splitApks = app.splitApkPaths.map(::File),
-                outputApk = unsignedMerged
+                outputApk = unsignedMerged,
+                includeLanguageSplits = true
             )
             signApkFile(context, unsignedMerged, signedMerged, 24)
             copyFileToUri(context, signedMerged, targetUri)
